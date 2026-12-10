@@ -1,0 +1,124 @@
+{
+  "entities": {
+    "TravelOrder": {
+      "title": "TravelOrder",
+      "description": "A single official travel order record entered by office staff.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the staff member who owns this record.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "toNumber": {
+          "type": "string",
+          "description": "Travel Order number in YY-NNNN format (e.g. 26-5341).",
+          "minLength": 7,
+          "maxLength": 12,
+          "pattern": "^\\d{2}-\\d{4,}$"
+        },
+        "entryDate": {
+          "type": "string",
+          "description": "Entry date in YYYY-MM-DD format.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Name of the travelling staff member.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "travelStartDate": {
+          "type": "string",
+          "description": "Travel start date in YYYY-MM-DD format.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "travelEndDate": {
+          "type": "string",
+          "description": "Travel end date in YYYY-MM-DD format (on or after travelStartDate).",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "destination": {
+          "type": "string",
+          "description": "Travel destination city, municipality, or office.",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "classification": {
+          "type": "string",
+          "description": "Travel order classification.",
+          "enum": ["Regular", "Split", "Vista"]
+        },
+        "status": {
+          "type": "string",
+          "description": "Current follow-up status of the travel order.",
+          "enum": ["Pending", "Approved", "Travelled", "Report submitted", "Cancelled"]
+        },
+        "remarks": {
+          "type": "string",
+          "description": "Optional notes or remarks.",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the travel order was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the travel order was last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "toNumber",
+        "entryDate",
+        "name",
+        "travelStartDate",
+        "travelEndDate",
+        "destination",
+        "classification",
+        "status",
+        "remarks",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Server-managed admin marker document keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        }
+      },
+      "required": ["email"]
+    }
+  },
+  "firestore": {
+    "/travelOrders/{orderId}": {
+      "schema": {
+        "$ref": "#/entities/TravelOrder"
+      },
+      "description": "Official travel order records scoped to ownerId and verified office admin."
+    },
+    "/admins/{adminId}": {
+      "schema": {
+        "$ref": "#/entities/AdminMarker"
+      },
+      "description": "Read-only admin registry documents."
+    }
+  }
+}

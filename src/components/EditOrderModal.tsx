@@ -1,0 +1,393 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Lock, Unlock, X } from 'lucide-react';
+import {
+  CLASSIFICATIONS,
+  Classification,
+  ORDER_STATUSES,
+  OrderStatus,
+  TravelOrder,
+  TravelOrderInput,
+} from '../types/travelOrder';
+import { isValidToNumber } from '../utils/toNumber';
+import {
+  buildTravellerSummaries,
+  searchTravellerOptions,
+} from '../utils/travellers';
+import { preloadBarangays, searchDestinations } from '../data/destinations';
+import { AutocompleteInput } from './AutocompleteInput';
+import { STATUS_STYLES } from './StatusBadge';
+
+interface EditOrderModalProps {
+  order: TravelOrder | null;
+  existingOrders: TravelOrder[];
+  onClose: () => void;
+  onSave: (id: string, patch: Partial<TravelOrderInput>) => Promise<void>;
+}
+
+export const EditOrderModal: React.FC<EditOrderModalProps> = ({
+  order,
+  existingOrders,
+  onClose,
+  onSave,
+}) => {
+  const [overrideToNumber, setOverrideToNumber] = useState(false);
+  const [toNumber, setToNumber] = useState('');
+  const [entryDate, setEntryDate] = useState('');
+  const [name, setName] = useState('');
+  const [travelStartDate, setTravelStartDate] = useState('');
+  const [travelEndDate, setTravelEndDate] = useState('');
+  const [destination, setDestination] = useState('');
+  const [classification, setClassification] = useState<Classification>(Classification.Regular);
+  const [status, setStatus] = useState<OrderStatus>(OrderStatus.Pending);
+  const [remarks, setRemarks] = useState('');
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [barangaysLoaded, setBarangaysLoaded] = useState(false);
+
+  useEffect(() => {
+    void preloadBarangays().then(() => setBarangaysLoaded(true));
+  }, []);
+
+  useEffect(() => {
+    if (!order) return;
+    setOverrideToNumber(false);
+    setToNumber(order.toNumber);
+    setEntryDate(order.entryDate);
+    setName(order.name);
+    setTravelStartDate(order.travelStartDate);
+    setTravelEndDate(order.travelEndDate);
+    setDestination(order.destination);
+    setClassification(order.classification);
+    setStatus(order.status);
+    setRemarks(order.remarks);
+    setError('');
+  }, [order]);
+
+  useEffect(() => {
+    if (!order) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [order, onClose]);
+
+  const travellerSummaries = useMemo(
+    () => buildTravellerSummaries(existingOrders),
+    [existingOrders]
+  );
+
+  const knownNames = useMemo(
+    () => travellerSummaries.map((s) => s.displayName),
+    [travellerSummaries]
+  );
+
+  const getTravellerOptions = useCallback(
+    (q: string) => searchTravellerOptions(q, travellerSummaries),
+    [travellerSummaries]
+  );
+
+  const knownDestinations = useMemo(
+    () =>
+      Array.from(new Set(existingOrders.map((o) => o.destination.trim()).filter(Boolean))).sort(
+        (a, b) => a.localeCompare(b)
+      ),
+    [existingOrders]
+  );
+
+  const getDestinationOptions = useCallback(
+    (q: string) => {
+      void barangaysLoaded;
+      return searchDestinations(q, knownDestinations);
+    },
+    [knownDestinations, barangaysLoaded]
+  );
+
+  if (!order) return null;
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmedTo = toNumber.trim();
+    if (!isValidToNumber(trimmedTo)) {
+      setError('TO Number must follow YY-NNNN format (e.g. 26-5341).');
+      return;
+    }
+    const duplicate = existingOrders.some(
+      (o) => o.id !== order.id && o.toNumber.trim().toUpperCase() === trimmedTo.toUpperCase()
+    );
+    if (duplicate) {
+      setError(`TO # ${trimmedTo} already exists on another order.`);
+      return;
+    }
+    if (!name.trim()) {
+      setError('Traveller name is required.');
+      return;
+    }
+    if (!travelStartDate || !travelEndDate) {
+      setError('Travel start and end dates are required.');
+      return;
+    }
+    if (travelEndDate < travelStartDate) {
+      setError('Travel end date must be on or after start date.');
+      return;
+    }
+    if (!destination.trim()) {
+      setError('Destination is required.');
+      return;
+    }
+
+    setSaving(true);
+    try {
+      await onSave(order.id, {
+        toNumber: trimmedTo,
+        entryDate,
+        name: name.trim(),
+        travelStartDate,
+        travelEndDate,
+        destination: destination.trim(),
+        classification,
+        status,
+        remarks: remarks.trim(),
+      });
+      onClose();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const fieldCls =
+    'w-full min-h-[44px] px-3.5 py-2 text-[15px] bg-[#FAFBFD] focus:bg-white border border-slate-200 rounded-xl text-slate-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2B4C7E]/30';
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-slate-900/35 backdrop-blur-[1px] flex items-center justify-center p-4 overflow-y-auto"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="edit-order-title"
+    >
+      <div className="bg-white border border-slate-200 rounded-2xl w-full max-w-2xl shadow-xl overflow-hidden my-auto">
+        <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
+          <h2 id="edit-order-title" className="text-lg font-bold text-slate-800">
+            Edit Travel Order <span className="font-mono text-[#2B4C7E]">{order.toNumber}</span>
+          </h2>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close edit modal"
+            className="p-2 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <form onSubmit={(e) => void handleSubmit(e)} className="p-6 space-y-5">
+          {error && (
+            <div
+              role="alert"
+              className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-sm font-medium text-rose-800"
+            >
+              {error}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <label
+                  htmlFor="edit-to-number"
+                  className="block text-[14px] font-semibold text-slate-700"
+                >
+                  TO Number
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (overrideToNumber) setToNumber(order.toNumber);
+                    setOverrideToNumber(!overrideToNumber);
+                  }}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#2B4C7E] hover:underline"
+                >
+                  {overrideToNumber ? (
+                    <>
+                      <Lock className="w-3.5 h-3.5" /> Keep Original
+                    </>
+                  ) : (
+                    <>
+                      <Unlock className="w-3.5 h-3.5" /> Edit TO #
+                    </>
+                  )}
+                </button>
+              </div>
+              <input
+                id="edit-to-number"
+                type="text"
+                value={toNumber}
+                readOnly={!overrideToNumber}
+                onChange={(e) => setToNumber(e.target.value)}
+                className={`w-full min-h-[44px] px-3.5 py-2 text-[15px] font-mono tabular-nums border rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2B4C7E]/30 ${
+                  overrideToNumber
+                    ? 'bg-white border-slate-300 text-slate-800'
+                    : 'bg-[#F3F5F8] border-slate-200 text-slate-600'
+                }`}
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="edit-entry-date"
+                className="block text-[14px] font-semibold text-slate-700 mb-1.5"
+              >
+                Entry Date
+              </label>
+              <input
+                id="edit-entry-date"
+                type="date"
+                value={entryDate}
+                onChange={(e) => setEntryDate(e.target.value)}
+                className={`${fieldCls} font-mono tabular-nums`}
+              />
+            </div>
+          </div>
+
+          <AutocompleteInput
+            id="edit-name"
+            label="Traveller Name"
+            value={name}
+            onChange={setName}
+            suggestions={knownNames}
+            getOptions={getTravellerOptions}
+            placeholder="Start typing name..."
+            required
+          />
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label
+                htmlFor="edit-start-date"
+                className="block text-[14px] font-semibold text-slate-700 mb-1.5"
+              >
+                Travel Start Date <span className="text-rose-600">*</span>
+              </label>
+              <input
+                id="edit-start-date"
+                type="date"
+                value={travelStartDate}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setTravelStartDate(val);
+                  if (val && travelEndDate < val) setTravelEndDate(val);
+                }}
+                className={`${fieldCls} font-mono tabular-nums`}
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="edit-end-date"
+                className="block text-[14px] font-semibold text-slate-700 mb-1.5"
+              >
+                Travel End Date <span className="text-rose-600">*</span>
+              </label>
+              <input
+                id="edit-end-date"
+                type="date"
+                value={travelEndDate}
+                min={travelStartDate || undefined}
+                onChange={(e) => setTravelEndDate(e.target.value)}
+                className={`${fieldCls} font-mono tabular-nums`}
+              />
+            </div>
+          </div>
+
+          <AutocompleteInput
+            id="edit-destination"
+            label="Destination"
+            value={destination}
+            onChange={setDestination}
+            suggestions={knownDestinations}
+            getOptions={getDestinationOptions}
+            placeholder="Type barangay, municipality, city, or province..."
+            required
+          />
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label
+                htmlFor="edit-classification"
+                className="block text-[14px] font-semibold text-slate-700 mb-1.5"
+              >
+                Classification
+              </label>
+              <select
+                id="edit-classification"
+                value={classification}
+                onChange={(e) => setClassification(e.target.value as Classification)}
+                className={fieldCls}
+              >
+                {CLASSIFICATIONS.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label
+                htmlFor="edit-status"
+                className="block text-[14px] font-semibold text-slate-700 mb-1.5"
+              >
+                Status
+              </label>
+              <select
+                id="edit-status"
+                value={status}
+                onChange={(e) => setStatus(e.target.value as OrderStatus)}
+                className={`w-full min-h-[44px] px-3.5 py-2 text-[15px] font-semibold border rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2B4C7E]/30 ${STATUS_STYLES[status]}`}
+              >
+                {ORDER_STATUSES.map((s) => (
+                  <option key={s} value={s} className="bg-white text-slate-800 font-normal">
+                    {s}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label
+              htmlFor="edit-remarks"
+              className="block text-[14px] font-semibold text-slate-700 mb-1.5"
+            >
+              Remarks
+            </label>
+            <input
+              id="edit-remarks"
+              type="text"
+              value={remarks}
+              onChange={(e) => setRemarks(e.target.value)}
+              className={fieldCls}
+            />
+          </div>
+
+          <div className="pt-4 border-t border-slate-100 flex items-center justify-end gap-3">
+            <button
+              type="button"
+              onClick={onClose}
+              className="min-h-[42px] px-4 py-2 text-[14px] font-semibold text-slate-700 bg-white border border-slate-300 rounded-xl hover:bg-slate-50"
+            >
+              Discard Changes
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="min-h-[42px] px-5 py-2 text-[14px] font-semibold text-white bg-[#2B4C7E] rounded-xl hover:bg-[#223D66] disabled:opacity-50"
+            >
+              Save Changes
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};

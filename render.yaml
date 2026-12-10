@@ -1,0 +1,24 @@
+# Render Blueprint: deploys the app as a free static site.
+# The app is a client-only Vite + React SPA that talks to Firebase directly,
+# so no server (web service) is needed.
+services:
+  - type: web
+    runtime: static
+    name: travel-order-monitoring-system
+    # bun is used because bun.lock is the project's lockfile
+    # (npm install fails on an esbuild peer-dependency conflict).
+    buildCommand: bun install --frozen-lockfile && bun run build
+    staticPublishPath: ./dist
+    pullRequestPreviewsEnabled: false
+    envVars:
+      - key: BUN_VERSION
+        value: 1.4.4
+    headers:
+      - path: /assets/*
+        name: Cache-Control
+        value: public, max-age=31536000, immutable
+    routes:
+      # Single-page app: send every unknown path to index.html
+      - type: rewrite
+        source: /*
+        destination: /index.html

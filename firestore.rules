@@ -1,0 +1,157 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Reusable Hardened Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && isVerified() && (
+        request.auth.token.email == 'faderesseanasther@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidDateString(val) {
+      return val is string && val.size() == 10 && val.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidClassification(val) {
+      return val in ['Regular', 'Split', 'Vista'];
+    }
+
+    function isValidStatus(val) {
+      return val in ['Pending', 'Approved', 'Travelled', 'Report submitted', 'Cancelled'];
+    }
+
+    function isValidTravelOrder(data) {
+      return data.keys().hasAll([
+        'ownerId',
+        'toNumber',
+        'entryDate',
+        'name',
+        'travelStartDate',
+        'travelEndDate',
+        'destination',
+        'classification',
+        'status',
+        'remarks',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerId',
+        'toNumber',
+        'entryDate',
+        'name',
+        'travelStartDate',
+        'travelEndDate',
+        'destination',
+        'classification',
+        'status',
+        'remarks',
+        'createdAt',
+        'updatedAt'
+      ])
+      && isValidId(data.ownerId)
+      && data.toNumber is string
+      && data.toNumber.size() >= 7
+      && data.toNumber.size() <= 12
+      && data.toNumber.matches('^\\d{2}-\\d{4,}$')
+      && isValidDateString(data.entryDate)
+      && data.name is string
+      && data.name.size() >= 1
+      && data.name.size() <= 120
+      && isValidDateString(data.travelStartDate)
+      && isValidDateString(data.travelEndDate)
+      && data.travelEndDate >= data.travelStartDate
+      && data.destination is string
+      && data.destination.size() >= 1
+      && data.destination.size() <= 160
+      && isValidClassification(data.classification)
+      && isValidStatus(data.status)
+      && data.remarks is string
+      && data.remarks.size() <= 500
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    // 3. Admins collection (server-managed; read-only for own UID)
+    match /admins/{adminId} {
+      allow get: if isSignedIn() && isVerified() && isValidId(adminId) && request.auth.uid == adminId;
+      allow list, create, update, delete: if false;
+    }
+
+    // 4. Travel Orders collection
+    match /travelOrders/{orderId} {
+      allow get: if isSignedIn() && isVerified() && isValidId(orderId) && (
+        existing().ownerId == request.auth.uid || isAdmin()
+      );
+
+      allow list: if isSignedIn() && isVerified() && (
+        existing().ownerId == request.auth.uid || isAdmin()
+      );
+
+      allow create: if isSignedIn()
+        && isVerified()
+        && isValidId(orderId)
+        && isValidTravelOrder(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isVerified()
+        && isValidId(orderId)
+        && isValidTravelOrder(incoming())
+        && (existing().ownerId == request.auth.uid || isAdmin())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Inline status update
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          ||
+          // Action 2: Full travel order edit
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'toNumber',
+            'entryDate',
+            'name',
+            'travelStartDate',
+            'travelEndDate',
+            'destination',
+            'classification',
+            'status',
+            'remarks',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if isSignedIn() && isVerified() && isValidId(orderId) && (
+        existing().ownerId == request.auth.uid || isAdmin()
+      );
+    }
+  }
+}

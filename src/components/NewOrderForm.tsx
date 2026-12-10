@@ -1,0 +1,573 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Check, Lock, Plus, RotateCcw, Unlock } from 'lucide-react';
+import {
+  CLASSIFICATIONS,
+  Classification,
+  ORDER_STATUSES,
+  OrderStatus,
+  TravelOrder,
+  TravelOrderInput,
+} from '../types/travelOrder';
+import { formatTravelRange, getTodayISO } from '../utils/dates';
+import { generateNextToNumber, isValidToNumber } from '../utils/toNumber';
+import {
+  buildTravellerSummaries,
+  findExactTraveller,
+  findOverlappingOrders,
+  searchTravellerOptions,
+} from '../utils/travellers';
+import { preloadBarangays, searchDestinations } from '../data/destinations';
+import { AutocompleteInput } from './AutocompleteInput';
+import { STATUS_STYLES } from './StatusBadge';
+
+interface NewOrderFormProps {
+  existingOrders: TravelOrder[];
+  onSave: (input: TravelOrderInput, addAnother: boolean) => Promise<void>;
+  onDirtyChange?: (isDirty: boolean) => void;
+}
+
+interface FormErrors {
+  toNumber?: string;
+  entryDate?: string;
+  name?: string;
+  travelStartDate?: string;
+  travelEndDate?: string;
+  destination?: string;
+  classification?: string;
+}
+
+export const NewOrderForm: React.FC<NewOrderFormProps> = ({
+  existingOrders,
+  onSave,
+  onDirtyChange,
+}) => {
+  const nameInputRef = useRef<HTMLInputElement>(null);
+
+  const [entryDate, setEntryDate] = useState<string>(getTodayISO);
+  const [overrideToNumber, setOverrideToNumber] = useState<boolean>(false);
+  const autoToNumber = useMemo(
+    () => generateNextToNumber(existingOrders, entryDate),
+    [existingOrders, entryDate]
+  );
+  const [manualToNumber, setManualToNumber] = useState<string>(autoToNumber);
+
+  const [name, setName] = useState<string>('');
+  const [travelStartDate, setTravelStartDate] = useState<string>('');
+  const [travelEndDate, setTravelEndDate] = useState<string>('');
+  const [destination, setDestination] = useState<string>('');
+  const [classification, setClassification] = useState<Classification | ''>('');
+  const [status, setStatus] = useState<OrderStatus>(OrderStatus.Pending);
+  const [remarks, setRemarks] = useState<string>('');
+
+  const [errors, setErrors] = useState<FormErrors>({});
+  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const [barangaysLoaded, setBarangaysLoaded] = useState<boolean>(false);
+
+  useEffect(() => {
+    void preloadBarangays().then(() => setBarangaysLoaded(true));
+  }, []);
+
+  const isDirty = Boolean(
+    name.trim() ||
+      travelStartDate ||
+      travelEndDate ||
+      destination.trim() ||
+      classification ||
+      remarks.trim() ||
+      overrideToNumber
+  );
+
+  useEffect(() => {
+    onDirtyChange?.(isDirty);
+  }, [isDirty, onDirtyChange]);
+
+  const travellerSummaries = useMemo(
+    () => buildTravellerSummaries(existingOrders),
+    [existingOrders]
+  );
+
+  const knownNames = useMemo(
+    () => travellerSummaries.map((s) => s.displayName),
+    [travellerSummaries]
+  );
+
+  const getTravellerOptions = useCallback(
+    (q: string) => searchTravellerOptions(q, travellerSummaries),
+    [travellerSummaries]
+  );
+
+  const matchedTraveller = useMemo(
+    () => findExactTraveller(name, travellerSummaries),
+    [name, travellerSummaries]
+  );
+
+  const overlappingOrders = useMemo(
+    () => findOverlappingOrders(matchedTraveller, travelStartDate, travelEndDate),
+    [matchedTraveller, travelStartDate, travelEndDate]
+  );
+
+  const knownDestinations = useMemo(
+    () =>
+      Array.from(new Set(existingOrders.map((o) => o.destination.trim()).filter(Boolean))).sort(
+        (a, b) => a.localeCompare(b)
+      ),
+    [existingOrders]
+  );
+
+  const getDestinationOptions = useCallback(
+    (q: string) => {
+      void barangaysLoaded;
+      return searchDestinations(q, knownDestinations);
+    },
+    [knownDestinations, barangaysLoaded]
+  );
+
+  useEffect(() => {
+    if (!overrideToNumber) {
+      setManualToNumber(autoToNumber);
+    }
+  }, [autoToNumber, overrideToNumber]);
+
+  const effectiveToNumber = overrideToNumber ? manualToNumber.trim() : autoToNumber;
+
+  const validate = (): boolean => {
+    const nextErrors: FormErrors = {};
+
+    if (!effectiveToNumber) {
+      nextErrors.toNumber = 'TO Number is required.';
+    } else if (!isValidToNumber(effectiveToNumber)) {
+      nextErrors.toNumber = 'Format must be YY-NNNN (e.g. 26-5341).';
+    } else if (
+      existingOrders.some(
+        (o) => o.toNumber.trim().toUpperCase() === effectiveToNumber.toUpperCase()
+      )
+    ) {
+      nextErrors.toNumber = `TO # ${effectiveToNumber} already exists.`;
+    }
+
+    if (!entryDate) nextErrors.entryDate = 'Entry date is required.';
+    if (!name.trim()) nextErrors.name = 'Traveller name is required.';
+    if (!travelStartDate) nextErrors.travelStartDate = 'Travel start date is required.';
+    if (!travelEndDate) {
+      nextErrors.travelEndDate = 'Travel end date is required.';
+    } else if (travelStartDate && travelEndDate < travelStartDate) {
+      nextErrors.travelEndDate = 'End date must be on or after start date.';
+    }
+    if (!destination.trim()) nextErrors.destination = 'Destination is required.';
+    if (!classification) nextErrors.classification = 'Please select a classification.';
+
+    setErrors(nextErrors);
+    return Object.keys(nextErrors).length === 0;
+  };
+
+  const resetForNext = () => {
+    setOverrideToNumber(false);
+    setName('');
+    setTravelStartDate('');
+    setTravelEndDate('');
+    setDestination('');
+    setClassification('');
+    setStatus(OrderStatus.Pending);
+    setRemarks('');
+    setErrors({});
+    requestAnimationFrame(() => {
+      nameInputRef.current?.focus();
+    });
+  };
+
+  const submitForm = async (addAnother: boolean) => {
+    if (isSubmitting) return;
+    if (!validate()) return;
+
+    setIsSubmitting(true);
+    try {
+      await onSave(
+        {
+          toNumber: effectiveToNumber,
+          entryDate,
+          name: name.trim(),
+          travelStartDate,
+          travelEndDate,
+          destination: destination.trim(),
+          classification: classification as Classification,
+          status,
+          remarks: remarks.trim(),
+        },
+        addAnother
+      );
+      resetForNext();
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleStartDateChange = (val: string) => {
+    setTravelStartDate(val);
+    if (val && (!travelEndDate || travelEndDate < val)) {
+      setTravelEndDate(val);
+    }
+    if (errors.travelStartDate || errors.travelEndDate) {
+      setErrors((prev) => ({ ...prev, travelStartDate: undefined, travelEndDate: undefined }));
+    }
+  };
+
+  const handleFormKeyDown = (e: React.KeyboardEvent<HTMLFormElement>) => {
+    if (e.altKey && e.key.toLowerCase() === 's') {
+      e.preventDefault();
+      void submitForm(false);
+    } else if (e.altKey && e.key.toLowerCase() === 'a') {
+      e.preventDefault();
+      void submitForm(true);
+    }
+  };
+
+  const inputBase =
+    'w-full min-h-[46px] px-4 py-2.5 text-[15px] bg-[#FAFBFD] focus:bg-white border rounded-xl text-slate-800 placeholder:text-slate-400 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2B4C7E]/30';
+
+  return (
+    <div className="max-w-3xl mx-auto">
+      <div className="bg-white border border-slate-200/90 rounded-2xl p-6 sm:p-8 shadow-xs">
+        <div className="pb-5 mb-6 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div>
+            <h2 className="text-xl font-bold text-slate-800">Enter Travel Order Details</h2>
+            <p className="text-[14px] text-slate-500 mt-0.5">
+              Fields marked with <span className="text-rose-600 font-semibold">*</span> are required.
+            </p>
+          </div>
+          <div className="text-sm text-slate-500 font-mono tabular-nums bg-[#F6F7F9] px-3 py-1.5 rounded-lg border border-slate-200/80">
+            Auto TO #: <span className="font-semibold text-slate-800">{effectiveToNumber}</span>
+          </div>
+        </div>
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void submitForm(false);
+          }}
+          onKeyDown={handleFormKeyDown}
+          noValidate
+          className="space-y-5"
+        >
+          {/* TO Number & Entry Date */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <label
+                  htmlFor="to-number-input"
+                  className="block text-[14px] font-semibold text-slate-700"
+                >
+                  TO Number <span className="text-rose-600" aria-hidden="true">*</span>
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !overrideToNumber;
+                    setOverrideToNumber(next);
+                    if (!next) {
+                      setManualToNumber(autoToNumber);
+                      setErrors((prev) => ({ ...prev, toNumber: undefined }));
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#2B4C7E] hover:underline whitespace-nowrap shrink-0"
+                >
+                  {overrideToNumber ? (
+                    <>
+                      <Lock className="w-3.5 h-3.5" />
+                      Lock to Auto ({autoToNumber})
+                    </>
+                  ) : (
+                    <>
+                      <Unlock className="w-3.5 h-3.5" />
+                      Edit TO #
+                    </>
+                  )}
+                </button>
+              </div>
+              <input
+                id="to-number-input"
+                type="text"
+                value={effectiveToNumber}
+                readOnly={!overrideToNumber}
+                onChange={(e) => {
+                  setManualToNumber(e.target.value);
+                  if (errors.toNumber) setErrors((prev) => ({ ...prev, toNumber: undefined }));
+                }}
+                placeholder="26-0001"
+                className={`w-full min-h-[46px] px-4 py-2.5 text-[15px] font-mono tabular-nums border rounded-xl transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2B4C7E]/30 ${
+                  overrideToNumber
+                    ? 'bg-white border-slate-300 text-slate-800'
+                    : 'bg-[#F3F5F8] border-slate-200 text-slate-600 cursor-default'
+                } ${errors.toNumber ? 'border-rose-400 focus-visible:ring-rose-500/30' : ''}`}
+              />
+              {errors.toNumber && (
+                <p className="mt-1.5 text-sm text-rose-700 font-medium" role="alert">
+                  {errors.toNumber}
+                </p>
+              )}
+            </div>
+
+            <div>
+              <label
+                htmlFor="entry-date-input"
+                className="block text-[14px] font-semibold text-slate-700 mb-1.5"
+              >
+                Entry Date <span className="text-rose-600" aria-hidden="true">*</span>
+              </label>
+              <input
+                id="entry-date-input"
+                type="date"
+                value={entryDate}
+                onChange={(e) => {
+                  setEntryDate(e.target.value);
+                  if (errors.entryDate) setErrors((prev) => ({ ...prev, entryDate: undefined }));
+                }}
+                className={`${inputBase} font-mono tabular-nums border-slate-200 hover:border-slate-300`}
+              />
+              {errors.entryDate && (
+                <p className="mt-1.5 text-sm text-rose-700 font-medium" role="alert">
+                  {errors.entryDate}
+                </p>
+              )}
+            </div>
+          </div>
+
+          {/* Name */}
+          <div className="space-y-1.5">
+            <AutocompleteInput
+              id="traveller-name-input"
+              label="Traveller Name"
+              value={name}
+              onChange={(val) => {
+                setName(val);
+                if (errors.name) setErrors((prev) => ({ ...prev, name: undefined }));
+              }}
+              suggestions={knownNames}
+              getOptions={getTravellerOptions}
+              placeholder="Start typing name (suggests existing travellers)..."
+              required
+              error={errors.name}
+              inputRef={nameInputRef}
+              autoFocus
+            />
+            {matchedTraveller && (
+              <p className="text-xs text-slate-500">
+                In records: <strong className="text-slate-700">{matchedTraveller.totalCount}</strong>{' '}
+                {matchedTraveller.totalCount === 1 ? 'order' : 'orders'}
+                {matchedTraveller.openCount > 0 && (
+                  <span className="text-amber-700 font-medium">
+                    {' '}({matchedTraveller.openCount} open)
+                  </span>
+                )}{' '}
+                · Latest: <span className="font-mono">{matchedTraveller.latestOrder.toNumber}</span> ({matchedTraveller.latestOrder.destination})
+              </p>
+            )}
+            {overlappingOrders.length > 0 && (
+              <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 font-medium">
+                Heads-up: {matchedTraveller?.displayName} already has{' '}
+                <span className="font-mono">{overlappingOrders[0].toNumber}</span> (
+                {formatTravelRange(
+                  overlappingOrders[0].travelStartDate,
+                  overlappingOrders[0].travelEndDate
+                )}{' '}
+                to {overlappingOrders[0].destination}) overlapping these dates.
+              </p>
+            )}
+          </div>
+
+          {/* Travel Dates */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+            <div>
+              <label
+                htmlFor="travel-start-input"
+                className="block text-[14px] font-semibold text-slate-700 mb-1.5"
+              >
+                Travel Start Date <span className="text-rose-600" aria-hidden="true">*</span>
+              </label>
+              <input
+                id="travel-start-input"
+                type="date"
+                value={travelStartDate}
+                onChange={(e) => handleStartDateChange(e.target.value)}
+                className={`${inputBase} font-mono tabular-nums ${
+                  errors.travelStartDate
+                    ? 'border-rose-400 focus-visible:ring-rose-500/30'
+                    : 'border-slate-200 hover:border-slate-300'
+                }`}
+              />
+              {errors.travelStartDate && (
+                <p className="mt-1.5 text-sm text-rose-700 font-medium" role="alert">
+                  {errors.travelStartDate}
+                </p>
+              )}
+            </div>
+
+            <div>
+              <label
+                htmlFor="travel-end-input"
+                className="block text-[14px] font-semibold text-slate-700 mb-1.5"
+              >
+                Travel End Date <span className="text-rose-600" aria-hidden="true">*</span>
+              </label>
+              <input
+                id="travel-end-input"
+                type="date"
+                value={travelEndDate}
+                min={travelStartDate || undefined}
+                onChange={(e) => {
+                  setTravelEndDate(e.target.value);
+                  if (errors.travelEndDate) {
+                    setErrors((prev) => ({ ...prev, travelEndDate: undefined }));
+                  }
+                }}
+                className={`${inputBase} font-mono tabular-nums ${
+                  errors.travelEndDate
+                    ? 'border-rose-400 focus-visible:ring-rose-500/30'
+                    : 'border-slate-200 hover:border-slate-300'
+                }`}
+              />
+              {errors.travelEndDate && (
+                <p className="mt-1.5 text-sm text-rose-700 font-medium" role="alert">
+                  {errors.travelEndDate}
+                </p>
+              )}
+            </div>
+          </div>
+
+          {/* Destination */}
+          <AutocompleteInput
+            id="destination-input"
+            label="Destination"
+            value={destination}
+            onChange={(val) => {
+              setDestination(val);
+              if (errors.destination) setErrors((prev) => ({ ...prev, destination: undefined }));
+            }}
+            suggestions={knownDestinations}
+            getOptions={getDestinationOptions}
+            placeholder="Type barangay, municipality, city, or province (e.g. Ned, Lake Sebu)..."
+            required
+            error={errors.destination}
+          />
+
+          {/* Classification & Status */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+            <div>
+              <label
+                htmlFor="classification-select"
+                className="block text-[14px] font-semibold text-slate-700 mb-1.5"
+              >
+                Classification <span className="text-rose-600" aria-hidden="true">*</span>
+              </label>
+              <select
+                id="classification-select"
+                value={classification}
+                onChange={(e) => {
+                  setClassification(e.target.value as Classification | '');
+                  if (errors.classification) {
+                    setErrors((prev) => ({ ...prev, classification: undefined }));
+                  }
+                }}
+                className={`${inputBase} ${
+                  errors.classification
+                    ? 'border-rose-400 focus-visible:ring-rose-500/30'
+                    : 'border-slate-200 hover:border-slate-300'
+                }`}
+              >
+                <option value="">Choose classification...</option>
+                {CLASSIFICATIONS.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+              {errors.classification && (
+                <p className="mt-1.5 text-sm text-rose-700 font-medium" role="alert">
+                  {errors.classification}
+                </p>
+              )}
+            </div>
+
+            <div>
+              <label
+                htmlFor="status-select"
+                className="block text-[14px] font-semibold text-slate-700 mb-1.5"
+              >
+                Status
+              </label>
+              <select
+                id="status-select"
+                value={status}
+                onChange={(e) => setStatus(e.target.value as OrderStatus)}
+                className={`w-full min-h-[46px] px-4 py-2.5 text-[15px] font-semibold border rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2B4C7E]/30 ${STATUS_STYLES[status]}`}
+              >
+                {ORDER_STATUSES.map((s) => (
+                  <option key={s} value={s} className="bg-white text-slate-800 font-normal">
+                    {s}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {/* Remarks */}
+          <div>
+            <label
+              htmlFor="remarks-input"
+              className="block text-[14px] font-semibold text-slate-700 mb-1.5"
+            >
+              Remarks <span className="text-slate-400 font-normal">(optional)</span>
+            </label>
+            <input
+              id="remarks-input"
+              type="text"
+              value={remarks}
+              onChange={(e) => setRemarks(e.target.value)}
+              placeholder="Purpose, flight notes, or follow-up reminder..."
+              className={`${inputBase} border-slate-200 hover:border-slate-300`}
+            />
+          </div>
+
+          {/* Footer actions */}
+          <div className="pt-5 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+            <div className="flex items-center gap-3">
+              {isDirty ? (
+                <button
+                  type="button"
+                  onClick={resetForNext}
+                  className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-500 hover:text-slate-800 px-2 py-1.5 rounded-lg hover:bg-slate-100 transition-colors"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Clear Form
+                </button>
+              ) : (
+                <span className="text-xs text-slate-400">
+                  Keyboard: Tab to move · Alt+S Save · Alt+A Save &amp; Add Another
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={() => void submitForm(true)}
+                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 text-[14px] font-semibold text-[#2B4C7E] bg-[#EEF3FA] border border-[#D4E0F0] rounded-xl hover:bg-[#E2ECF8] transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+              >
+                <Plus className="w-4 h-4" />
+                Save &amp; Add Another
+              </button>
+              <button
+                type="submit"
+                disabled={isSubmitting}
+                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 text-[14px] font-semibold text-white bg-[#2B4C7E] rounded-xl hover:bg-[#223D66] transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+              >
+                <Check className="w-4 h-4" />
+                Save &amp; View List
+              </button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};

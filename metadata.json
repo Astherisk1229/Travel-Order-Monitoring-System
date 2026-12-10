@@ -1,0 +1,6 @@
+{
+  "name": "Travel Order Monitoring System",
+  "description": "Fast, error-free travel order entry, follow-up tracking, calendar timeline, monthly summaries, and Google Sheet CSV import/export for office staff.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
