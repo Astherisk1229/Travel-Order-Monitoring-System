@@ -159,6 +159,33 @@ function rethrowAsFirestoreError(error: unknown, op: OperationType, path: string
   handleFirestoreError(error, op, path);
 }
 
+function isPermissionDenied(error: unknown): boolean {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code: unknown }).code)
+      : '';
+  return code.includes('permission-denied');
+}
+
+/**
+ * Runs a TO-number transaction, retrying when another save won the race.
+ * When two saves reserve the same number at once, the loser's write is
+ * rejected by the rules (a reservation can't be overwritten) instead of being
+ * retried by Firestore, so retry here; the retry re-reads and picks another
+ * number (or reports the duplicate for a manually typed one).
+ */
+async function withRaceRetry<T>(fn: () => Promise<T>): Promise<T> {
+  const MAX_ATTEMPTS = 6;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await fn();
+    } catch (error) {
+      if (!isPermissionDenied(error) || attempt >= MAX_ATTEMPTS) throw error;
+      await new Promise((r) => setTimeout(r, 50 * attempt + Math.random() * 100));
+    }
+  }
+}
+
 function timestampToIso(value: unknown): string {
   if (value instanceof Timestamp) {
     return value.toDate().toISOString();
@@ -246,7 +273,7 @@ export async function createTravelOrderDoc(
   const orderRef = doc(db, COLLECTION_PATH, id);
 
   try {
-    const toNumber = await runTransaction(db, async (tx) => {
+    const toNumber = await withRaceRetry(() => runTransaction(db, async (tx) => {
       const cRef = counterRef(parts.yy);
       const counterSnap = await tx.get(cRef);
       const last = counterSnap.exists() ? Number(counterSnap.data().last) || 0 : 0;
@@ -295,7 +322,7 @@ export async function createTravelOrderDoc(
         updatedAt: serverTimestamp(),
       });
       return issued;
-    });
+    }));
 
     const nowIso = new Date().toISOString();
     return {
@@ -349,7 +376,7 @@ export async function updateTravelOrderFullDoc(
 
     // TO # changed: reserve the new number and release the old one atomically.
     const parts = splitToNumber(clean.toNumber);
-    await runTransaction(db, async (tx) => {
+    await withRaceRetry(() => runTransaction(db, async (tx) => {
       const orderSnap = await tx.get(docRef);
       if (!orderSnap.exists()) {
         throw new Error('This travel order was deleted by someone else. Your changes were not saved.');
@@ -377,7 +404,7 @@ export async function updateTravelOrderFullDoc(
         if (parts.seq > last) tx.set(cRef, { last: parts.seq });
       }
       tx.update(docRef, { ...clean, updatedAt: serverTimestamp() });
-    });
+    }));
   } catch (error) {
     rethrowAsFirestoreError(error, OperationType.UPDATE, `${COLLECTION_PATH}/${id}`);
   }

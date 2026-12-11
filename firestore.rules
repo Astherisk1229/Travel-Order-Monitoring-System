@@ -131,7 +131,9 @@ service cloud.firestore {
         && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
-    // 5. Yearly TO # counters (document id = two-digit year). They only move forward.
+    // 5. Yearly TO # counters (document id = two-digit year). They are only
+    //    written inside transactions, whose read preconditions keep them
+    //    consistent; uniqueness itself is guaranteed by toNumberLocks.
     function isValidCounter(data) {
       return data.keys().hasAll(['last'])
         && data.keys().hasOnly(['last'])
@@ -144,7 +146,7 @@ service cloud.firestore {
       allow get: if isSignedIn() && isVerified() && yy.matches('^\\d{2}$');
       allow list: if false;
       allow create: if isSignedIn() && isVerified() && yy.matches('^\\d{2}$') && isValidCounter(incoming());
-      allow update: if isSignedIn() && isVerified() && isValidCounter(incoming()) && incoming().last > existing().last;
+      allow update: if isSignedIn() && isVerified() && isValidCounter(incoming());
       allow delete: if false;
     }
 

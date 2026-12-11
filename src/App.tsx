@@ -250,7 +250,7 @@ export default function App() {
           title: `Saved TO # ${created.toNumber}`,
           message: `${created.name} (${created.destination}) saved to database.${
             numberChanged
-              ? ` ${input.toNumber} was just taken by someone else, so this order got ${created.toNumber}.`
+              ? ` ${input.toNumber} was already used by another order, so this one got ${created.toNumber}.`
               : ''
           } Ready for next order.`,
           actionLabel: 'View in All Orders',
@@ -267,7 +267,7 @@ export default function App() {
             created.travelEndDate
           )}) has been saved to the database.${
             numberChanged
-              ? ` (${input.toNumber} was just taken by someone else, so the next free number was used.)`
+              ? ` (${input.toNumber} was already used by another order, so the next free number was used.)`
               : ''
           }`,
           actionLabel: 'Add Another TO',
