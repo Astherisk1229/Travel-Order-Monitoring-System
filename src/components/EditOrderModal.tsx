@@ -14,6 +14,12 @@ import {
   searchTravellerOptions,
 } from '../utils/travellers';
 import { preloadBarangays, searchDestinations } from '../data/destinations';
+import { DestinationsInput } from './DestinationsInput';
+import {
+  collectKnownDestinations,
+  joinDestinations,
+  splitDestinations,
+} from '../utils/destinationList';
 import { AutocompleteInput } from './AutocompleteInput';
 import { STATUS_STYLES } from './StatusBadge';
 
@@ -36,7 +42,7 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
   const [name, setName] = useState('');
   const [travelStartDate, setTravelStartDate] = useState('');
   const [travelEndDate, setTravelEndDate] = useState('');
-  const [destination, setDestination] = useState('');
+  const [destinations, setDestinations] = useState<string[]>(['']);
   const [classification, setClassification] = useState<Classification>(Classification.Regular);
   const [status, setStatus] = useState<OrderStatus>(OrderStatus.Pending);
   const [remarks, setRemarks] = useState('');
@@ -56,7 +62,8 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
     setName(order.name);
     setTravelStartDate(order.travelStartDate);
     setTravelEndDate(order.travelEndDate);
-    setDestination(order.destination);
+    const parts = splitDestinations(order.destination);
+    setDestinations(parts.length > 0 ? parts : ['']);
     setClassification(order.classification);
     setStatus(order.status);
     setRemarks(order.remarks);
@@ -90,9 +97,7 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
 
   const knownDestinations = useMemo(
     () =>
-      Array.from(new Set(existingOrders.map((o) => o.destination.trim()).filter(Boolean))).sort(
-        (a, b) => a.localeCompare(b)
-      ),
+      collectKnownDestinations(existingOrders),
     [existingOrders]
   );
 
@@ -137,7 +142,8 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
       setError('Travel end date must be on or after start date.');
       return;
     }
-    if (!destination.trim()) {
+    const destination = joinDestinations(destinations);
+    if (!destination) {
       setError('Destination is required.');
       return;
     }
@@ -150,7 +156,7 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
         name: name.trim(),
         travelStartDate,
         travelEndDate,
-        destination: destination.trim(),
+        destination,
         classification,
         status,
         remarks: remarks.trim(),
@@ -307,11 +313,10 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
             </div>
           </div>
 
-          <AutocompleteInput
-            id="edit-destination"
-            label="Destination"
-            value={destination}
-            onChange={setDestination}
+          <DestinationsInput
+            idPrefix="edit-destination"
+            values={destinations}
+            onChange={setDestinations}
             suggestions={knownDestinations}
             getOptions={getDestinationOptions}
             placeholder="Type barangay, municipality, city, or province..."

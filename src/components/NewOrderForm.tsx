@@ -18,12 +18,32 @@ import {
 } from '../utils/travellers';
 import { preloadBarangays, searchDestinations } from '../data/destinations';
 import { AutocompleteInput } from './AutocompleteInput';
+import { DestinationsInput } from './DestinationsInput';
+import { collectKnownDestinations, joinDestinations } from '../utils/destinationList';
 import { STATUS_STYLES } from './StatusBadge';
 
 interface NewOrderFormProps {
   existingOrders: TravelOrder[];
   onSave: (input: TravelOrderInput, addAnother: boolean, autoNumber: boolean) => Promise<void>;
   onDirtyChange?: (isDirty: boolean) => void;
+}
+
+const CLASSIFICATION_STORAGE_KEY = 'toms_new_order_classification_v1';
+
+const CLASSIFICATION_HINTS: Record<Classification, string> = {
+  [Classification.Regular]: 'Alt+1',
+  [Classification.Split]: 'Alt+2',
+  [Classification.Vista]: 'Alt+3',
+};
+
+function readStickyClassification(): Classification {
+  try {
+    const saved = localStorage.getItem(CLASSIFICATION_STORAGE_KEY);
+    if (saved && (CLASSIFICATIONS as string[]).includes(saved)) return saved as Classification;
+  } catch {
+    // Storage blocked: fall back to Regular.
+  }
+  return Classification.Regular;
 }
 
 interface FormErrors {
@@ -33,7 +53,6 @@ interface FormErrors {
   travelStartDate?: string;
   travelEndDate?: string;
   destination?: string;
-  classification?: string;
 }
 
 export const NewOrderForm: React.FC<NewOrderFormProps> = ({
@@ -54,8 +73,21 @@ export const NewOrderForm: React.FC<NewOrderFormProps> = ({
   const [name, setName] = useState<string>('');
   const [travelStartDate, setTravelStartDate] = useState<string>('');
   const [travelEndDate, setTravelEndDate] = useState<string>('');
-  const [destination, setDestination] = useState<string>('');
-  const [classification, setClassification] = useState<Classification | ''>('');
+  const [destinations, setDestinations] = useState<string[]>(['']);
+  // The classification tab stays selected between entries (and reloads), so
+  // a batch of Split or Vista orders needs only one click.
+  const [classification, setClassificationState] = useState<Classification>(
+    readStickyClassification
+  );
+  const setClassification = (next: Classification) => {
+    setClassificationState(next);
+    try {
+      localStorage.setItem(CLASSIFICATION_STORAGE_KEY, next);
+    } catch {
+      // Ignore: the choice still holds for this visit.
+    }
+  };
+  const destination = joinDestinations(destinations);
   const [status, setStatus] = useState<OrderStatus>(OrderStatus.Pending);
   const [remarks, setRemarks] = useState<string>('');
 
@@ -71,8 +103,7 @@ export const NewOrderForm: React.FC<NewOrderFormProps> = ({
     name.trim() ||
       travelStartDate ||
       travelEndDate ||
-      destination.trim() ||
-      classification ||
+      destination ||
       remarks.trim() ||
       overrideToNumber
   );
@@ -107,10 +138,7 @@ export const NewOrderForm: React.FC<NewOrderFormProps> = ({
   );
 
   const knownDestinations = useMemo(
-    () =>
-      Array.from(new Set(existingOrders.map((o) => o.destination.trim()).filter(Boolean))).sort(
-        (a, b) => a.localeCompare(b)
-      ),
+    () => collectKnownDestinations(existingOrders),
     [existingOrders]
   );
 
@@ -153,8 +181,7 @@ export const NewOrderForm: React.FC<NewOrderFormProps> = ({
     } else if (travelStartDate && travelEndDate < travelStartDate) {
       nextErrors.travelEndDate = 'End date must be on or after start date.';
     }
-    if (!destination.trim()) nextErrors.destination = 'Destination is required.';
-    if (!classification) nextErrors.classification = 'Please select a classification.';
+    if (!destination) nextErrors.destination = 'Destination is required.';
 
     setErrors(nextErrors);
     return Object.keys(nextErrors).length === 0;
@@ -165,8 +192,7 @@ export const NewOrderForm: React.FC<NewOrderFormProps> = ({
     setName('');
     setTravelStartDate('');
     setTravelEndDate('');
-    setDestination('');
-    setClassification('');
+    setDestinations(['']);
     setStatus(OrderStatus.Pending);
     setRemarks('');
     setErrors({});
@@ -188,8 +214,8 @@ export const NewOrderForm: React.FC<NewOrderFormProps> = ({
           name: name.trim(),
           travelStartDate,
           travelEndDate,
-          destination: destination.trim(),
-          classification: classification as Classification,
+          destination,
+          classification,
           status,
           remarks: remarks.trim(),
         },
@@ -215,7 +241,11 @@ export const NewOrderForm: React.FC<NewOrderFormProps> = ({
   };
 
   const handleFormKeyDown = (e: React.KeyboardEvent<HTMLFormElement>) => {
-    if (e.altKey && e.key.toLowerCase() === 's') {
+    const tabIndex = e.altKey ? ['1', '2', '3'].indexOf(e.key) : -1;
+    if (tabIndex >= 0 && CLASSIFICATIONS[tabIndex]) {
+      e.preventDefault();
+      setClassification(CLASSIFICATIONS[tabIndex]);
+    } else if (e.altKey && e.key.toLowerCase() === 's') {
       e.preventDefault();
       void submitForm(false);
     } else if (e.altKey && e.key.toLowerCase() === 'a') {
@@ -240,6 +270,39 @@ export const NewOrderForm: React.FC<NewOrderFormProps> = ({
           <div className="text-sm text-slate-500 font-mono tabular-nums bg-[#F6F7F9] px-3 py-1.5 rounded-lg border border-slate-200/80">
             Auto TO #: <span className="font-semibold text-slate-800">{effectiveToNumber}</span>
           </div>
+        </div>
+
+        <p id="classification-label" className="text-[14px] font-semibold text-slate-700 mb-1.5">
+          Classification
+          <span className="ml-2 text-xs font-normal text-slate-400">
+            stays selected for the next order
+          </span>
+        </p>
+        <div
+          role="radiogroup"
+          aria-labelledby="classification-label"
+          className="mb-6 grid grid-cols-3 gap-1 p-1 bg-[#F3F5F8] border border-slate-200/80 rounded-xl"
+        >
+          {CLASSIFICATIONS.map((c) => {
+            const active = classification === c;
+            return (
+              <button
+                key={c}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                onClick={() => setClassification(c)}
+                title={`${c} (${CLASSIFICATION_HINTS[c]})`}
+                className={`min-h-[44px] px-3 py-2 rounded-lg text-[15px] font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2B4C7E]/40 ${
+                  active
+                    ? 'bg-[#2B4C7E] text-white shadow-sm'
+                    : 'text-slate-600 hover:bg-white hover:text-slate-900'
+                }`}
+              >
+                {c}
+              </button>
+            );
+          })}
         </div>
 
         <form
@@ -436,13 +499,12 @@ export const NewOrderForm: React.FC<NewOrderFormProps> = ({
             </div>
           </div>
 
-          {/* Destination */}
-          <AutocompleteInput
-            id="destination-input"
-            label="Destination"
-            value={destination}
-            onChange={(val) => {
-              setDestination(val);
+          {/* Destinations */}
+          <DestinationsInput
+            idPrefix="destination-input"
+            values={destinations}
+            onChange={(vals) => {
+              setDestinations(vals);
               if (errors.destination) setErrors((prev) => ({ ...prev, destination: undefined }));
             }}
             suggestions={knownDestinations}
@@ -452,44 +514,8 @@ export const NewOrderForm: React.FC<NewOrderFormProps> = ({
             error={errors.destination}
           />
 
-          {/* Classification & Status */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
-            <div>
-              <label
-                htmlFor="classification-select"
-                className="block text-[14px] font-semibold text-slate-700 mb-1.5"
-              >
-                Classification <span className="text-rose-600" aria-hidden="true">*</span>
-              </label>
-              <select
-                id="classification-select"
-                value={classification}
-                onChange={(e) => {
-                  setClassification(e.target.value as Classification | '');
-                  if (errors.classification) {
-                    setErrors((prev) => ({ ...prev, classification: undefined }));
-                  }
-                }}
-                className={`${inputBase} ${
-                  errors.classification
-                    ? 'border-rose-400 focus-visible:ring-rose-500/30'
-                    : 'border-slate-200 hover:border-slate-300'
-                }`}
-              >
-                <option value="">Choose classification...</option>
-                {CLASSIFICATIONS.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-              </select>
-              {errors.classification && (
-                <p className="mt-1.5 text-sm text-rose-700 font-medium" role="alert">
-                  {errors.classification}
-                </p>
-              )}
-            </div>
-
+          {/* Status & Remarks */}
+          <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-5">
             <div>
               <label
                 htmlFor="status-select"
@@ -510,24 +536,22 @@ export const NewOrderForm: React.FC<NewOrderFormProps> = ({
                 ))}
               </select>
             </div>
-          </div>
-
-          {/* Remarks */}
-          <div>
-            <label
-              htmlFor="remarks-input"
-              className="block text-[14px] font-semibold text-slate-700 mb-1.5"
-            >
-              Remarks <span className="text-slate-400 font-normal">(optional)</span>
-            </label>
-            <input
-              id="remarks-input"
-              type="text"
-              value={remarks}
-              onChange={(e) => setRemarks(e.target.value)}
-              placeholder="Purpose, flight notes, or follow-up reminder..."
-              className={`${inputBase} border-slate-200 hover:border-slate-300`}
-            />
+            <div>
+              <label
+                htmlFor="remarks-input"
+                className="block text-[14px] font-semibold text-slate-700 mb-1.5"
+              >
+                Remarks <span className="text-slate-400 font-normal">(optional)</span>
+              </label>
+              <input
+                id="remarks-input"
+                type="text"
+                value={remarks}
+                onChange={(e) => setRemarks(e.target.value)}
+                placeholder="Purpose, flight notes, or follow-up reminder..."
+                className={`${inputBase} border-slate-200 hover:border-slate-300`}
+              />
+            </div>
           </div>
 
           {/* Footer actions */}
@@ -544,7 +568,7 @@ export const NewOrderForm: React.FC<NewOrderFormProps> = ({
                 </button>
               ) : (
                 <span className="text-xs text-slate-400">
-                  Keyboard: Tab to move · Alt+S Save · Alt+A Save &amp; Add Another
+                  Keyboard: Alt+1/2/3 Classification · Alt+S Save · Alt+A Save &amp; Add Another
                 </span>
               )}
             </div>

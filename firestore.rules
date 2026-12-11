@@ -6,14 +6,11 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
-    // 2. Reusable Hardened Primitives
-    function isSignedIn() {
-      return request.auth != null;
-    }
+    // NO SIGN-IN: the app is an open monitoring tool. Anyone who can reach
+    // the database (anyone with the site URL) can read, add, edit and delete
+    // travel orders. The checks below only keep the data well-formed.
 
-    function isVerified() {
-      return request.auth.token.email_verified == true;
-    }
+    // 2. Reusable Hardened Primitives
 
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
@@ -25,13 +22,6 @@ service cloud.firestore {
 
     function existing() {
       return resource.data;
-    }
-
-    function isAdmin() {
-      return isSignedIn() && isVerified() && (
-        request.auth.token.email == 'faderesseanasther@gmail.com' ||
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-      );
     }
 
     function isValidDateString(val) {
@@ -89,7 +79,7 @@ service cloud.firestore {
       && data.travelEndDate >= data.travelStartDate
       && data.destination is string
       && data.destination.size() >= 1
-      && data.destination.size() <= 160
+      && data.destination.size() <= 500
       && isValidClassification(data.classification)
       && isValidStatus(data.status)
       && data.remarks is string
@@ -98,10 +88,9 @@ service cloud.firestore {
       && data.updatedAt is timestamp;
     }
 
-    // 3. Admins collection (server-managed; read-only for own UID)
+    // 3. Admins collection: no longer used (there is no sign-in).
     match /admins/{adminId} {
-      allow get: if isSignedIn() && isVerified() && isValidId(adminId) && request.auth.uid == adminId;
-      allow list, create, update, delete: if false;
+      allow read, write: if false;
     }
 
     // 4. TO number reservations. The document id IS the TO number, and a
@@ -112,23 +101,18 @@ service cloud.firestore {
     }
 
     match /toNumberLocks/{toNumber} {
-      allow get: if isSignedIn() && isVerified() && isValidToNumberId(toNumber);
+      allow get: if isValidToNumberId(toNumber);
       allow list: if false;
 
-      allow create: if isSignedIn()
-        && isVerified()
-        && isValidToNumberId(toNumber)
+      allow create: if isValidToNumberId(toNumber)
         && incoming().keys().hasAll(['orderId', 'ownerId'])
         && incoming().keys().hasOnly(['orderId', 'ownerId'])
         && isValidId(incoming().orderId)
-        && isValidId(incoming().ownerId)
-        && (incoming().ownerId == request.auth.uid || isAdmin());
+        && isValidId(incoming().ownerId);
 
       allow update: if false;
 
-      allow delete: if isSignedIn()
-        && isVerified()
-        && (existing().ownerId == request.auth.uid || isAdmin());
+      allow delete: if isValidToNumberId(toNumber);
     }
 
     // 5. Yearly TO # counters (document id = two-digit year). They are only
@@ -143,36 +127,26 @@ service cloud.firestore {
     }
 
     match /toCounters/{yy} {
-      allow get: if isSignedIn() && isVerified() && yy.matches('^\\d{2}$');
+      allow get: if yy.matches('^\\d{2}$');
       allow list: if false;
-      allow create: if isSignedIn() && isVerified() && yy.matches('^\\d{2}$') && isValidCounter(incoming());
-      allow update: if isSignedIn() && isVerified() && isValidCounter(incoming());
+      allow create: if yy.matches('^\\d{2}$') && isValidCounter(incoming());
+      allow update: if isValidCounter(incoming());
       allow delete: if false;
     }
 
     // 6. Travel Orders collection
     match /travelOrders/{orderId} {
-      allow get: if isSignedIn() && isVerified() && isValidId(orderId) && (
-        existing().ownerId == request.auth.uid || isAdmin()
-      );
+      allow get: if isValidId(orderId);
 
-      allow list: if isSignedIn() && isVerified() && (
-        existing().ownerId == request.auth.uid || isAdmin()
-      );
+      allow list: if true;
 
-      allow create: if isSignedIn()
-        && isVerified()
-        && isValidId(orderId)
+      allow create: if isValidId(orderId)
         && isValidTravelOrder(incoming())
-        && incoming().ownerId == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
-      allow update: if isSignedIn()
-        && isVerified()
-        && isValidId(orderId)
+      allow update: if isValidId(orderId)
         && isValidTravelOrder(incoming())
-        && (existing().ownerId == request.auth.uid || isAdmin())
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
@@ -195,9 +169,7 @@ service cloud.firestore {
           ])
         );
 
-      allow delete: if isSignedIn() && isVerified() && isValidId(orderId) && (
-        existing().ownerId == request.auth.uid || isAdmin()
-      );
+      allow delete: if isValidId(orderId);
     }
   }
 }

@@ -8,10 +8,8 @@ import {
   serverTimestamp,
   Timestamp,
   updateDoc,
-  where,
   writeBatch,
 } from 'firebase/firestore';
-import { User } from 'firebase/auth';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import {
   CLASSIFICATIONS,
@@ -31,7 +29,15 @@ const COUNTERS_PATH = 'toCounters';
 // Firestore batches: stay well under the per-commit write limit.
 const BATCH_WRITE_LIMIT = 400;
 const LOCAL_STORAGE_KEY = 'toms_travel_orders_v1';
-const ADMIN_EMAIL = 'faderesseanasther@gmail.com';
+
+/**
+ * The app has no sign-in: everyone who opens it shares one set of records.
+ * New orders and TO # reservations are stamped with this owner id.
+ */
+export interface Actor {
+  uid: string;
+}
+export const SHARED_ACTOR: Actor = { uid: 'shared' };
 
 // Blueprint constraints (kept synchronized with firebase-blueprint.json & firestore.rules)
 const LIMITS = {
@@ -40,7 +46,7 @@ const LIMITS = {
   toNumberPattern: /^\d{2}-\d{4,}$/,
   datePattern: /^\d{4}-\d{2}-\d{2}$/,
   nameMax: 120,
-  destinationMax: 160,
+  destinationMax: 500,
   remarksMax: 500,
 };
 
@@ -116,10 +122,6 @@ function sanitizeAndValidateInput(input: TravelOrderInput): TravelOrderInput {
     status: input.status as OrderStatus,
     remarks,
   };
-}
-
-export function isAdminUser(user: User | null | undefined): boolean {
-  return Boolean(user?.emailVerified && user.email?.toLowerCase() === ADMIN_EMAIL);
 }
 
 export class DuplicateToNumberError extends Error {
@@ -202,16 +204,15 @@ function createDocId(): string {
 }
 
 export function subscribeTravelOrders(
-  user: User,
+  user: Actor,
   onData: (orders: TravelOrder[]) => void,
   onError: (err: Error) => void
 ): () => void {
   const colRef = collection(db, COLLECTION_PATH);
-  // No limit(): every order the user may see is loaded, so lists, counts,
+  // No limit(): every order is loaded, so lists, counts,
   // export, calendar, summary and TO numbering never silently miss records.
-  const q = isAdminUser(user)
-    ? query(colRef)
-    : query(colRef, where('ownerId', '==', user.uid));
+  void user;
+  const q = query(colRef);
 
   return onSnapshot(
     q,
@@ -262,7 +263,7 @@ const MAX_LINEAR_PROBES = 20;
 const MAX_TOTAL_PROBES = 60;
 
 export async function createTravelOrderDoc(
-  user: User,
+  user: Actor,
   input: TravelOrderInput,
   options: CreateOrderOptions = {}
 ): Promise<TravelOrder> {
@@ -357,7 +358,7 @@ export async function updateTravelOrderStatusDoc(
 }
 
 export async function updateTravelOrderFullDoc(
-  user: User,
+  user: Actor,
   id: string,
   input: TravelOrderInput,
   previousToNumber: string
@@ -394,8 +395,7 @@ export async function updateTravelOrderFullDoc(
       }
       if (
         oldLock?.exists() &&
-        oldLock.data().orderId === id &&
-        (oldLock.data().ownerId === user.uid || isAdminUser(user))
+        oldLock.data().orderId === id
       ) {
         tx.delete(oldLock.ref);
       }
@@ -411,7 +411,7 @@ export async function updateTravelOrderFullDoc(
 }
 
 export async function deleteTravelOrderDoc(
-  user: User,
+  user: Actor,
   id: string,
   toNumber: string
 ): Promise<void> {
@@ -425,8 +425,7 @@ export async function deleteTravelOrderDoc(
       const lockSnap = await getDoc(lockRef(toNumber.trim()));
       if (
         lockSnap.exists() &&
-        lockSnap.data().orderId === id &&
-        (lockSnap.data().ownerId === user.uid || isAdminUser(user))
+        lockSnap.data().orderId === id
       ) {
         batch.delete(lockSnap.ref);
       }
@@ -474,7 +473,7 @@ export class PartialImportError extends Error {
 }
 
 export async function importTravelOrdersBulk(
-  user: User,
+  user: Actor,
   inputs: TravelOrderInput[]
 ): Promise<BulkImportResult> {
   // 1. Validate every row before writing anything.
@@ -490,7 +489,7 @@ export async function importTravelOrdersBulk(
   if (dupInFile.size > 0) throw new DuplicateToNumberError(Array.from(dupInFile));
 
   // 3. Numbers already used anywhere in the database (including other users'
-  //    orders that this user cannot see) are skipped and reported.
+  //    orders not loaded yet) are skipped and reported.
   const taken = await findTakenToNumbers(allRows.map((i) => i.toNumber));
   const takenSet = new Set(taken);
   const sanitized = allRows.filter((i) => !takenSet.has(i.toNumber));
@@ -548,7 +547,7 @@ export async function importTravelOrdersBulk(
  * loaded order's TO # and moves the yearly counters past the highest number.
  * Safe to run repeatedly; it is best-effort and never throws.
  */
-export async function syncToNumberReservations(user: User, orders: TravelOrder[]): Promise<void> {
+export async function syncToNumberReservations(user: Actor, orders: TravelOrder[]): Promise<void> {
   const storageKey = `toms_locks_synced_v1_${user.uid}`;
   let done: Set<string>;
   try {
@@ -557,13 +556,7 @@ export async function syncToNumberReservations(user: User, orders: TravelOrder[]
     done = new Set();
   }
 
-  const admin = isAdminUser(user);
-  const pending = orders.filter(
-    (o) =>
-      !done.has(o.id) &&
-      splitToNumber(o.toNumber.trim()) &&
-      (admin || !o.ownerId || o.ownerId === user.uid)
-  );
+  const pending = orders.filter((o) => !done.has(o.id) && splitToNumber(o.toNumber.trim()));
   if (pending.length === 0) return;
 
   const toCreate: TravelOrder[] = [];
@@ -591,7 +584,7 @@ export async function syncToNumberReservations(user: User, orders: TravelOrder[]
       for (const order of chunk) {
         batch.set(lockRef(order.toNumber.trim()), {
           orderId: order.id,
-          ownerId: admin && order.ownerId ? order.ownerId : user.uid,
+          ownerId: order.ownerId || user.uid,
         });
       }
       try {

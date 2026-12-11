@@ -1,7 +1,8 @@
 # Deploying TOMS to Render
 
 The app is a client-only Vite + React single-page app that talks to Firebase
-(Auth + Firestore) straight from the browser. That makes it a **Render Static
+(Firestore) straight from the browser. There is no sign-in: anyone who opens
+the site URL can view, add, edit and delete travel orders. That makes it a **Render Static
 Site**: free, no server, no sleeping.
 
 ## What's already set up
@@ -39,14 +40,8 @@ Check that `firebase-debug.log` is **not** listed by `git status` before committ
 env var `BUN_VERSION=1.4.4`, and add a rewrite `/*` → `/index.html` under
 Redirects/Rewrites.)
 
-### 3. Allow the Render domain in Firebase (required for Google sign-in)
-Without this, the Google sign-in popup fails with `auth/unauthorized-domain`.
-
-1. Open https://console.firebase.google.com and pick project
-   `gen-lang-client-0220194887`.
-2. **Authentication → Settings → Authorized domains → Add domain**.
-3. Add `travel-order-monitoring-system.onrender.com` (your actual Render
-   hostname, no `https://`).
+### 3. (No sign-in setup needed)
+The app no longer uses Google sign-in, so no Authorized domains entry is needed.
 
 ### 4. Publish the Firestore rules (required after every change to `firestore.rules`)
 The app reserves each TO # in a `toNumberLocks` collection and keeps yearly
@@ -59,18 +54,19 @@ they are published, **every save fails with a permission error**.
 
 (With the Firebase CLI: `firebase deploy --only firestore:rules`.)
 
-After the first sign-in with the new version, each user's browser reserves the
-TO numbers of their existing orders once. Signing in once as the admin does
-this for every order.
+The first time the app is opened after an update, the browser reserves the TO
+numbers of all existing orders once.
 
 ### 5. Test
-Open the Render URL, sign in with Google, and create or load a travel order.
+Open the Render URL and create or load a travel order.
 
 ## Notes
 
 - **Firebase keys in `firebase-applet-config.json`:** Firebase web config is
-  public by design (it ships to every browser anyway); access is controlled by
-  `firestore.rules` and Authorized domains, so it's fine to commit. Make sure
+  public by design (it ships to every browser anyway); what can be written is
+  controlled by `firestore.rules`. Because there is no sign-in, anyone who has
+  this config (it is in the public repo and in every browser) can read and
+  change the travel orders. Make sure
   the deployed rules match `firestore.rules`.
 - **No env vars needed.** The app doesn't use the Gemini API at runtime, so do
   not add `GEMINI_API_KEY` to Render.

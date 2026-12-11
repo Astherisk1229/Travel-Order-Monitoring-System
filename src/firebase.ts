@@ -1,11 +1,5 @@
 import { initializeApp } from 'firebase/app';
 import {
-  getAuth,
-  GoogleAuthProvider,
-  signInWithPopup,
-  signOut,
-} from 'firebase/auth';
-import {
   doc,
   getDocFromServer,
   getFirestore,
@@ -14,17 +8,6 @@ import firebaseConfig from '../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
-export const auth = getAuth(app);
-export const googleProvider = new GoogleAuthProvider();
-googleProvider.setCustomParameters({ prompt: 'select_account' });
-
-export async function signInWithGoogle() {
-  return signInWithPopup(auth, googleProvider);
-}
-
-export async function signOutUser() {
-  return signOut(auth);
-}
 
 async function testConnection() {
   try {
@@ -51,17 +34,6 @@ export interface FirestoreErrorInfo {
   error: string;
   operationType: OperationType;
   path: string | null;
-  authInfo: {
-    userId?: string | null;
-    email?: string | null;
-    emailVerified?: boolean | null;
-    isAnonymous?: boolean | null;
-    tenantId?: string | null;
-    providerInfo?: {
-      providerId?: string | null;
-      email?: string | null;
-    }[];
-  };
 }
 
 function friendlyFirestoreMessage(error: unknown, operationType: OperationType): string {
@@ -73,8 +45,8 @@ function friendlyFirestoreMessage(error: unknown, operationType: OperationType):
 
   if (code.includes('permission-denied') || raw.includes('insufficient permissions')) {
     return operationType === OperationType.LIST || operationType === OperationType.GET
-      ? 'You do not have permission to view these travel orders. Make sure you signed in with your verified office Google account.'
-      : 'You do not have permission to make this change. Make sure you signed in with your verified office Google account.';
+      ? 'The database refused to show the travel orders. Check that the latest Firestore rules are published in the Firebase console.'
+      : 'The database refused this change. Check that the latest Firestore rules are published in the Firebase console.';
   }
   if (code.includes('resource-exhausted') || raw.includes('Quota exceeded')) {
     return 'Daily Firestore free-tier quota exceeded. Quota resets at midnight Pacific.';
@@ -88,14 +60,11 @@ function friendlyFirestoreMessage(error: unknown, operationType: OperationType):
   if (code.includes('aborted') || code.includes('failed-precondition')) {
     return 'Someone else changed this data at the same time. Please try again.';
   }
-  if (code.includes('unauthenticated')) {
-    return 'Your sign-in has expired. Please sign out and sign in again.';
-  }
   return `Something went wrong while talking to the database${code ? ` (${code.replace('firestore/', '')})` : ''}. Please try again.`;
 }
 
 /**
- * Logs full technical details (uid, email, path) to the console for
+ * Logs full technical details (operation, path) to the console for
  * debugging, and throws an Error whose message is safe to show to users.
  */
 export function handleFirestoreError(
@@ -105,18 +74,6 @@ export function handleFirestoreError(
 ): never {
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
-    authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
-      providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
-          providerId: provider.providerId,
-          email: provider.email,
-        })) || [],
-    },
     operationType,
     path,
   };
