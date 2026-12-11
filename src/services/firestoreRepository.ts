@@ -1,12 +1,11 @@
 import {
   collection,
-  deleteDoc,
   doc,
-  limit,
+  getDoc,
   onSnapshot,
   query,
+  runTransaction,
   serverTimestamp,
-  setDoc,
   Timestamp,
   updateDoc,
   where,
@@ -24,6 +23,13 @@ import {
 } from '../types/travelOrder';
 
 const COLLECTION_PATH = 'travelOrders';
+// One document per TO number (id = the TO number). Creating it fails if it
+// already exists, which is what makes TO numbers unique across all users.
+const LOCKS_PATH = 'toNumberLocks';
+// One document per two-digit year holding the last auto-issued sequence.
+const COUNTERS_PATH = 'toCounters';
+// Firestore batches: stay well under the per-commit write limit.
+const BATCH_WRITE_LIMIT = 400;
 const LOCAL_STORAGE_KEY = 'toms_travel_orders_v1';
 const ADMIN_EMAIL = 'faderesseanasther@gmail.com';
 
@@ -86,6 +92,47 @@ function sanitizeAndValidateInput(input: TravelOrderInput): TravelOrderInput {
   };
 }
 
+export function isAdminUser(user: User | null | undefined): boolean {
+  return Boolean(user?.emailVerified && user.email?.toLowerCase() === ADMIN_EMAIL);
+}
+
+export class DuplicateToNumberError extends Error {
+  constructor(public readonly toNumbers: string[]) {
+    super(
+      toNumbers.length === 1
+        ? `TO # ${toNumbers[0]} is already used by another travel order.`
+        : `${toNumbers.length} TO numbers are already used by other travel orders: ${toNumbers
+            .slice(0, 10)
+            .join(', ')}${toNumbers.length > 10 ? ', …' : ''}.`
+    );
+    this.name = 'DuplicateToNumberError';
+  }
+}
+
+function lockRef(toNumber: string) {
+  return doc(db, LOCKS_PATH, toNumber);
+}
+
+function counterRef(yy: string) {
+  return doc(db, COUNTERS_PATH, yy);
+}
+
+function splitToNumber(toNumber: string): { yy: string; seq: number } | null {
+  const match = toNumber.match(/^(\d{2})-(\d+)$/);
+  if (!match) return null;
+  return { yy: match[1], seq: Number.parseInt(match[2], 10) };
+}
+
+function formatToNumber(yy: string, seq: number): string {
+  return `${yy}-${String(seq).padStart(4, '0')}`;
+}
+
+function rethrowAsFirestoreError(error: unknown, op: OperationType, path: string): never {
+  if (error instanceof DuplicateToNumberError) throw error;
+  if (error instanceof Error && error.name === 'ToNumberAllocationError') throw error;
+  handleFirestoreError(error, op, path);
+}
+
 function timestampToIso(value: unknown): string {
   if (value instanceof Timestamp) {
     return value.toDate().toISOString();
@@ -106,13 +153,12 @@ export function subscribeTravelOrders(
   onData: (orders: TravelOrder[]) => void,
   onError: (err: Error) => void
 ): () => void {
-  const isStaffAdmin =
-    user.emailVerified && user.email?.toLowerCase() === ADMIN_EMAIL;
-
   const colRef = collection(db, COLLECTION_PATH);
-  const q = isStaffAdmin
-    ? query(colRef, limit(500))
-    : query(colRef, where('ownerId', '==', user.uid), limit(500));
+  // No limit(): every order the user may see is loaded, so lists, counts,
+  // export, calendar, summary and TO numbering never silently miss records.
+  const q = isAdminUser(user)
+    ? query(colRef)
+    : query(colRef, where('ownerId', '==', user.uid));
 
   return onSnapshot(
     q,
@@ -121,6 +167,7 @@ export function subscribeTravelOrders(
         const d = snap.data();
         return {
           id: snap.id,
+          ownerId: typeof d.ownerId === 'string' ? d.ownerId : undefined,
           toNumber: String(d.toNumber ?? ''),
           entryDate: String(d.entryDate ?? ''),
           name: String(d.name ?? ''),
@@ -148,30 +195,93 @@ export function subscribeTravelOrders(
   );
 }
 
+export interface CreateOrderOptions {
+  /**
+   * true: input.toNumber is only a preview. The real number is issued on the
+   * server side (counter + lock in one transaction), so two people saving at
+   * the same moment never get the same number.
+   * false: input.toNumber was typed by the user and is reserved as-is.
+   */
+  autoNumber?: boolean;
+}
+
+const MAX_LINEAR_PROBES = 20;
+const MAX_TOTAL_PROBES = 60;
+
 export async function createTravelOrderDoc(
   user: User,
-  input: TravelOrderInput
+  input: TravelOrderInput,
+  options: CreateOrderOptions = {}
 ): Promise<TravelOrder> {
   const clean = sanitizeAndValidateInput(input);
+  const parts = splitToNumber(clean.toNumber);
+  if (!parts) throw new Error(`Invalid TO Number "${clean.toNumber}". Expected format YY-NNNN.`);
   const id = createDocId();
-  const docRef = doc(db, COLLECTION_PATH, id);
+  const orderRef = doc(db, COLLECTION_PATH, id);
 
   try {
-    await setDoc(docRef, {
-      ownerId: user.uid,
-      ...clean,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
+    const toNumber = await runTransaction(db, async (tx) => {
+      const cRef = counterRef(parts.yy);
+      const counterSnap = await tx.get(cRef);
+      const last = counterSnap.exists() ? Number(counterSnap.data().last) || 0 : 0;
+
+      let issued: string;
+      let issuedSeq: number;
+      if (options.autoNumber) {
+        // Start after whichever is higher: the shared counter or the preview.
+        let seq = Math.max(last, parts.seq - 1) + 1;
+        let step = 1;
+        let found: number | null = null;
+        for (let probe = 0; probe < MAX_TOTAL_PROBES; probe++) {
+          const snap = await tx.get(lockRef(formatToNumber(parts.yy, seq)));
+          if (!snap.exists()) {
+            found = seq;
+            break;
+          }
+          // Numbers taken by orders that predate the counter: walk forward,
+          // then gallop so a missing counter cannot stall the save.
+          if (probe >= MAX_LINEAR_PROBES) step *= 2;
+          seq += step;
+        }
+        if (found === null) {
+          const err = new Error(
+            'Could not find a free TO number. Please try again, or type the TO # manually.'
+          );
+          err.name = 'ToNumberAllocationError';
+          throw err;
+        }
+        issuedSeq = found;
+        issued = formatToNumber(parts.yy, found);
+      } else {
+        issued = clean.toNumber;
+        issuedSeq = parts.seq;
+        const snap = await tx.get(lockRef(issued));
+        if (snap.exists()) throw new DuplicateToNumberError([issued]);
+      }
+
+      if (issuedSeq > last) tx.set(cRef, { last: issuedSeq });
+      tx.set(lockRef(issued), { orderId: id, ownerId: user.uid });
+      tx.set(orderRef, {
+        ownerId: user.uid,
+        ...clean,
+        toNumber: issued,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      return issued;
     });
+
     const nowIso = new Date().toISOString();
     return {
       id,
+      ownerId: user.uid,
       ...clean,
+      toNumber,
       createdAt: nowIso,
       updatedAt: nowIso,
     };
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `${COLLECTION_PATH}/${id}`);
+    rethrowAsFirestoreError(error, OperationType.CREATE, `${COLLECTION_PATH}/${id}`);
   }
 }
 
@@ -194,27 +304,117 @@ export async function updateTravelOrderStatusDoc(
 }
 
 export async function updateTravelOrderFullDoc(
+  user: User,
   id: string,
-  input: TravelOrderInput
+  input: TravelOrderInput,
+  previousToNumber: string
 ): Promise<void> {
   const clean = sanitizeAndValidateInput(input);
   const docRef = doc(db, COLLECTION_PATH, id);
+
   try {
-    await updateDoc(docRef, {
-      ...clean,
-      updatedAt: serverTimestamp(),
+    if (clean.toNumber === previousToNumber.trim()) {
+      await updateDoc(docRef, {
+        ...clean,
+        updatedAt: serverTimestamp(),
+      });
+      return;
+    }
+
+    // TO # changed: reserve the new number and release the old one atomically.
+    const parts = splitToNumber(clean.toNumber);
+    await runTransaction(db, async (tx) => {
+      const orderSnap = await tx.get(docRef);
+      if (!orderSnap.exists()) {
+        throw new Error('This travel order was deleted by someone else. Your changes were not saved.');
+      }
+      const newLock = await tx.get(lockRef(clean.toNumber));
+      if (newLock.exists() && newLock.data().orderId !== id) {
+        throw new DuplicateToNumberError([clean.toNumber]);
+      }
+      const oldLock = previousToNumber ? await tx.get(lockRef(previousToNumber.trim())) : null;
+      const cRef = parts ? counterRef(parts.yy) : null;
+      const counterSnap = cRef ? await tx.get(cRef) : null;
+
+      if (!newLock.exists()) {
+        tx.set(lockRef(clean.toNumber), { orderId: id, ownerId: user.uid });
+      }
+      if (
+        oldLock?.exists() &&
+        oldLock.data().orderId === id &&
+        (oldLock.data().ownerId === user.uid || isAdminUser(user))
+      ) {
+        tx.delete(oldLock.ref);
+      }
+      if (cRef && parts) {
+        const last = counterSnap?.exists() ? Number(counterSnap.data().last) || 0 : 0;
+        if (parts.seq > last) tx.set(cRef, { last: parts.seq });
+      }
+      tx.update(docRef, { ...clean, updatedAt: serverTimestamp() });
     });
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `${COLLECTION_PATH}/${id}`);
+    rethrowAsFirestoreError(error, OperationType.UPDATE, `${COLLECTION_PATH}/${id}`);
   }
 }
 
-export async function deleteTravelOrderDoc(id: string): Promise<void> {
+export async function deleteTravelOrderDoc(
+  user: User,
+  id: string,
+  toNumber: string
+): Promise<void> {
   const docRef = doc(db, COLLECTION_PATH, id);
   try {
-    await deleteDoc(docRef);
+    const batch = writeBatch(db);
+    batch.delete(docRef);
+    // Release the TO # so it can be typed in again manually. Auto-numbering
+    // never re-issues it, because the counter only moves forward.
+    if (toNumber) {
+      const lockSnap = await getDoc(lockRef(toNumber.trim()));
+      if (
+        lockSnap.exists() &&
+        lockSnap.data().orderId === id &&
+        (lockSnap.data().ownerId === user.uid || isAdminUser(user))
+      ) {
+        batch.delete(lockSnap.ref);
+      }
+    }
+    await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `${COLLECTION_PATH}/${id}`);
+  }
+}
+
+/** Returns which of the given TO numbers are already reserved in the database. */
+export async function findTakenToNumbers(toNumbers: string[]): Promise<string[]> {
+  const unique = Array.from(new Set(toNumbers.map((n) => n.trim())));
+  const taken: string[] = [];
+  const CONCURRENCY = 25;
+  try {
+    for (let i = 0; i < unique.length; i += CONCURRENCY) {
+      const slice = unique.slice(i, i + CONCURRENCY);
+      const snaps = await Promise.all(slice.map((n) => getDoc(lockRef(n))));
+      snaps.forEach((snap, idx) => {
+        if (snap.exists()) taken.push(slice[idx]);
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, LOCKS_PATH);
+  }
+  return taken;
+}
+
+export interface BulkImportResult {
+  imported: number;
+}
+
+export class PartialImportError extends Error {
+  constructor(public readonly imported: number, public readonly total: number, cause: unknown) {
+    super(
+      `Import stopped after ${imported} of ${total} orders were saved. ` +
+        `The saved orders are in the database; run the same import again and they will be skipped as duplicates. ` +
+        `(${cause instanceof Error ? cause.message : String(cause)})`
+    );
+    this.name = 'PartialImportError';
   }
 }
 
@@ -222,17 +422,39 @@ export async function importTravelOrdersBulk(
   user: User,
   inputs: TravelOrderInput[]
 ): Promise<number> {
+  // 1. Validate every row before writing anything.
   const sanitized = inputs.map(sanitizeAndValidateInput);
-  const CHUNK_SIZE = 400;
-  let totalImported = 0;
 
-  for (let i = 0; i < sanitized.length; i += CHUNK_SIZE) {
-    const chunk = sanitized.slice(i, i + CHUNK_SIZE);
+  // 2. Duplicates inside the file itself.
+  const seen = new Set<string>();
+  const dupInFile = new Set<string>();
+  for (const item of sanitized) {
+    if (seen.has(item.toNumber)) dupInFile.add(item.toNumber);
+    seen.add(item.toNumber);
+  }
+  if (dupInFile.size > 0) throw new DuplicateToNumberError(Array.from(dupInFile));
+
+  // 3. Numbers already used anywhere in the database (including other users).
+  const taken = await findTakenToNumbers(sanitized.map((i) => i.toNumber));
+  if (taken.length > 0) throw new DuplicateToNumberError(taken);
+
+  // 4. Highest sequence per year, to move the shared counters forward.
+  const maxPerYear = new Map<string, number>();
+  for (const item of sanitized) {
+    const parts = splitToNumber(item.toNumber);
+    if (parts && parts.seq > (maxPerYear.get(parts.yy) ?? 0)) maxPerYear.set(parts.yy, parts.seq);
+  }
+
+  // 5. Write. Each order is two writes (order + TO # lock).
+  const ROWS_PER_BATCH = Math.floor(BATCH_WRITE_LIMIT / 2);
+  let totalImported = 0;
+  for (let i = 0; i < sanitized.length; i += ROWS_PER_BATCH) {
+    const chunk = sanitized.slice(i, i + ROWS_PER_BATCH);
     const batch = writeBatch(db);
     for (const item of chunk) {
       const id = createDocId();
-      const docRef = doc(db, COLLECTION_PATH, id);
-      batch.set(docRef, {
+      batch.set(lockRef(item.toNumber), { orderId: id, ownerId: user.uid });
+      batch.set(doc(db, COLLECTION_PATH, id), {
         ownerId: user.uid,
         ...item,
         createdAt: serverTimestamp(),
@@ -243,11 +465,107 @@ export async function importTravelOrdersBulk(
       await batch.commit();
       totalImported += chunk.length;
     } catch (error) {
+      if (totalImported > 0) throw new PartialImportError(totalImported, sanitized.length, error);
       handleFirestoreError(error, OperationType.WRITE, COLLECTION_PATH);
     }
   }
 
+  // Counters are best-effort: auto-numbering also probes the locks.
+  for (const [yy, seq] of maxPerYear) {
+    try {
+      await runTransaction(db, async (tx) => {
+        const snap = await tx.get(counterRef(yy));
+        const last = snap.exists() ? Number(snap.data().last) || 0 : 0;
+        if (seq > last) tx.set(counterRef(yy), { last: seq });
+      });
+    } catch {
+      // Ignore: numbering still skips taken numbers.
+    }
+  }
+
   return totalImported;
+}
+
+/**
+ * One-time sync for orders created before TO # locks existed: reserves each
+ * loaded order's TO # and moves the yearly counters past the highest number.
+ * Safe to run repeatedly; it is best-effort and never throws.
+ */
+export async function syncToNumberReservations(user: User, orders: TravelOrder[]): Promise<void> {
+  const storageKey = `toms_locks_synced_v1_${user.uid}`;
+  let done: Set<string>;
+  try {
+    done = new Set<string>(JSON.parse(localStorage.getItem(storageKey) ?? '[]'));
+  } catch {
+    done = new Set();
+  }
+
+  const admin = isAdminUser(user);
+  const pending = orders.filter(
+    (o) =>
+      !done.has(o.id) &&
+      splitToNumber(o.toNumber.trim()) &&
+      (admin || !o.ownerId || o.ownerId === user.uid)
+  );
+  if (pending.length === 0) return;
+
+  const toCreate: TravelOrder[] = [];
+  const claimed = new Set<string>();
+  try {
+    const CONCURRENCY = 25;
+    for (let i = 0; i < pending.length; i += CONCURRENCY) {
+      const slice = pending.slice(i, i + CONCURRENCY);
+      const snaps = await Promise.all(slice.map((o) => getDoc(lockRef(o.toNumber.trim()))));
+      snaps.forEach((snap, idx) => {
+        const order = slice[idx];
+        const n = order.toNumber.trim();
+        if (snap.exists() || claimed.has(n)) {
+          done.add(order.id);
+        } else {
+          claimed.add(n);
+          toCreate.push(order);
+        }
+      });
+    }
+
+    for (let i = 0; i < toCreate.length; i += BATCH_WRITE_LIMIT) {
+      const chunk = toCreate.slice(i, i + BATCH_WRITE_LIMIT);
+      const batch = writeBatch(db);
+      for (const order of chunk) {
+        batch.set(lockRef(order.toNumber.trim()), {
+          orderId: order.id,
+          ownerId: admin && order.ownerId ? order.ownerId : user.uid,
+        });
+      }
+      try {
+        await batch.commit();
+        chunk.forEach((o) => done.add(o.id));
+      } catch {
+        // Someone reserved one of these meanwhile; retry next session.
+      }
+    }
+
+    const maxPerYear = new Map<string, number>();
+    for (const o of orders) {
+      const parts = splitToNumber(o.toNumber.trim());
+      if (parts && parts.seq > (maxPerYear.get(parts.yy) ?? 0)) maxPerYear.set(parts.yy, parts.seq);
+    }
+    for (const [yy, seq] of maxPerYear) {
+      await runTransaction(db, async (tx) => {
+        const snap = await tx.get(counterRef(yy));
+        const last = snap.exists() ? Number(snap.data().last) || 0 : 0;
+        if (seq > last) tx.set(counterRef(yy), { last: seq });
+      });
+    }
+  } catch {
+    // Best-effort; try again next time.
+  } finally {
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(Array.from(done)));
+    } catch {
+      // ignore
+    }
+  }
 }
 
 export function readLegacyLocalOrders(): TravelOrderInput[] {

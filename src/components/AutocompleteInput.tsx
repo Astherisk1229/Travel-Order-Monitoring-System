@@ -112,7 +112,13 @@ export const AutocompleteInput: React.FC<AutocompleteInputProps> = ({
       selectSuggestion(filteredSuggestions[highlightedIndex].label);
     } else if (e.key === 'Tab' && highlightedIndex >= 0) {
       selectSuggestion(filteredSuggestions[highlightedIndex].label);
+      setIsOpen(false);
     } else if (e.key === 'Escape') {
+      // Mark Escape as handled so a surrounding dialog does not also close.
+      e.preventDefault();
+      setIsOpen(false);
+      setHighlightedIndex(-1);
+    } else if (e.key === 'Tab') {
       setIsOpen(false);
       setHighlightedIndex(-1);
     }

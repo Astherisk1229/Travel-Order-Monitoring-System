@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import {
   BarChart3,
@@ -28,6 +28,7 @@ import {
   importTravelOrdersBulk,
   readLegacyLocalOrders,
   subscribeTravelOrders,
+  syncToNumberReservations,
   updateTravelOrderFullDoc,
   updateTravelOrderStatusDoc,
 } from './services/firestoreRepository';
@@ -119,11 +120,16 @@ export default function App() {
     setDbError(null);
     setLegacyLocalCount(readLegacyLocalOrders().length);
 
+    let synced = false;
     const unsubscribe = subscribeTravelOrders(
       user,
       (items) => {
         setOrders(items);
         setLoading(false);
+        if (!synced) {
+          synced = true;
+          void syncToNumberReservations(user, items);
+        }
       },
       (err) => {
         setLoading(false);
@@ -179,6 +185,7 @@ export default function App() {
     });
   };
 
+  const navigateToRef = useRef<(target: NavView) => void>(() => undefined);
   const navigateTo = (target: NavView) => {
     setMobileMenuOpen(false);
     if (activeView === 'new' && target !== 'new' && isNewFormDirty) {
@@ -198,6 +205,7 @@ export default function App() {
     }
     setActiveView(target);
   };
+  navigateToRef.current = navigateTo;
 
   const showActionError = (err: unknown, fallback: string) => {
     const msg = err instanceof Error ? err.message : fallback;
@@ -211,10 +219,15 @@ export default function App() {
     });
   };
 
-  const handleCreateOrder = async (input: TravelOrderInput, addAnother: boolean) => {
-    if (!user) return;
+  const handleCreateOrder = async (
+    input: TravelOrderInput,
+    addAnother: boolean,
+    autoNumber: boolean
+  ) => {
+    if (!user) throw new Error('You are signed out. Please sign in again to save.');
     try {
-      const created = await createTravelOrderDoc(user, input);
+      const created = await createTravelOrderDoc(user, input, { autoNumber });
+      const numberChanged = autoNumber && created.toNumber !== input.toNumber;
       setIsNewFormDirty(false);
 
       if (addAnother) {
@@ -222,9 +235,13 @@ export default function App() {
           mode: 'banner',
           tone: 'success',
           title: `Saved TO # ${created.toNumber}`,
-          message: `${created.name} (${created.destination}) saved to database. Ready for next order.`,
+          message: `${created.name} (${created.destination}) saved to database.${
+            numberChanged
+              ? ` ${input.toNumber} was just taken by someone else, so this order got ${created.toNumber}.`
+              : ''
+          } Ready for next order.`,
           actionLabel: 'View in All Orders',
-          onAction: () => setActiveView('list'),
+          onAction: () => navigateToRef.current('list'),
         });
       } else {
         setActiveView('list');
@@ -235,7 +252,11 @@ export default function App() {
           message: `TO # ${created.toNumber} for ${created.name} (${formatTravelRange(
             created.travelStartDate,
             created.travelEndDate
-          )}) has been saved to the database.`,
+          )}) has been saved to the database.${
+            numberChanged
+              ? ` (${input.toNumber} was just taken by someone else, so the next free number was used.)`
+              : ''
+          }`,
           actionLabel: 'Add Another TO',
           onAction: () => setActiveView('new'),
         });
@@ -295,8 +316,15 @@ export default function App() {
   };
 
   const handleEditSave = async (id: string, patch: Partial<TravelOrderInput>) => {
+    if (!user) throw new Error('You are signed out. Please sign in again to save.');
     const existing = orders.find((o) => o.id === id);
-    if (!existing) return;
+    if (!existing) {
+      const err = new Error(
+        'This travel order was deleted by someone else, so your changes could not be saved.'
+      );
+      showActionError(err, err.message);
+      throw err;
+    }
     const merged: TravelOrderInput = {
       toNumber: patch.toNumber ?? existing.toNumber,
       entryDate: patch.entryDate ?? existing.entryDate,
@@ -309,7 +337,7 @@ export default function App() {
       remarks: patch.remarks ?? existing.remarks,
     };
     try {
-      await updateTravelOrderFullDoc(id, merged);
+      await updateTravelOrderFullDoc(user, id, merged, existing.toNumber);
       notify({
         mode: 'banner',
         tone: 'success',
@@ -336,7 +364,8 @@ export default function App() {
       onConfirm: async () => {
         setConfirmDialog(null);
         try {
-          await deleteTravelOrderDoc(order.id);
+          if (!user) return;
+          await deleteTravelOrderDoc(user, order.id, order.toNumber);
           notify({
             mode: 'banner',
             tone: 'info',

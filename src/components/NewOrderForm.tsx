@@ -22,7 +22,7 @@ import { STATUS_STYLES } from './StatusBadge';
 
 interface NewOrderFormProps {
   existingOrders: TravelOrder[];
-  onSave: (input: TravelOrderInput, addAnother: boolean) => Promise<void>;
+  onSave: (input: TravelOrderInput, addAnother: boolean, autoNumber: boolean) => Promise<void>;
   onDirtyChange?: (isDirty: boolean) => void;
 }
 
@@ -193,9 +193,12 @@ export const NewOrderForm: React.FC<NewOrderFormProps> = ({
           status,
           remarks: remarks.trim(),
         },
-        addAnother
+        addAnother,
+        !overrideToNumber
       );
       resetForNext();
+    } catch {
+      // The error was already shown to the user; keep the form as typed.
     } finally {
       setIsSubmitting(false);
     }

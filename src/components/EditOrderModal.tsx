@@ -66,7 +66,8 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
   useEffect(() => {
     if (!order) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      // Ignore Escape that a suggestion list already used to close itself.
+      if (e.key === 'Escape' && !e.defaultPrevented) onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -112,9 +113,14 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
       setError('TO Number must follow YY-NNNN format (e.g. 26-5341).');
       return;
     }
-    const duplicate = existingOrders.some(
-      (o) => o.id !== order.id && o.toNumber.trim().toUpperCase() === trimmedTo.toUpperCase()
-    );
+    // Only check for duplicates when the TO # itself was changed, so an order
+    // that already shares its number with another can still be corrected.
+    const toNumberChanged = trimmedTo.toUpperCase() !== order.toNumber.trim().toUpperCase();
+    const duplicate =
+      toNumberChanged &&
+      existingOrders.some(
+        (o) => o.id !== order.id && o.toNumber.trim().toUpperCase() === trimmedTo.toUpperCase()
+      );
     if (duplicate) {
       setError(`TO # ${trimmedTo} already exists on another order.`);
       return;
@@ -150,6 +156,8 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
         remarks: remarks.trim(),
       });
       onClose();
+    } catch {
+      // The error was already shown; keep the dialog open with the edits.
     } finally {
       setSaving(false);
     }
