@@ -25,7 +25,9 @@ import {
   clearLegacyLocalOrders,
   createTravelOrderDoc,
   deleteTravelOrderDoc,
+  getTravelOrderInputProblem,
   importTravelOrdersBulk,
+  replaceLegacyLocalOrders,
   readLegacyLocalOrders,
   subscribeTravelOrders,
   syncToNumberReservations,
@@ -99,6 +101,17 @@ export default function App() {
     const timer = window.setTimeout(() => setNotification(null), 5000);
     return () => window.clearTimeout(timer);
   }, [notification]);
+
+  // Warn before reloading or closing the tab with a half-filled new order.
+  useEffect(() => {
+    if (!isNewFormDirty || activeView !== 'new') return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [isNewFormDirty, activeView]);
 
   // Auth Readiness Gate
   useEffect(() => {
@@ -382,22 +395,31 @@ export default function App() {
   const handleImportBulk = async (inputs: TravelOrderInput[], skippedCount: number) => {
     if (!user) return;
     try {
-      const importedCount = await importTravelOrdersBulk(user, inputs);
+      const result = await importTravelOrdersBulk(user, inputs);
+      const importedCount = result.imported;
+      const takenNote =
+        result.skippedTaken.length > 0
+          ? ` ${result.skippedTaken.length} more ${
+              result.skippedTaken.length === 1 ? 'row was' : 'rows were'
+            } skipped because the TO # is already used by another order: ${result.skippedTaken
+              .slice(0, 10)
+              .join(', ')}${result.skippedTaken.length > 10 ? ', …' : ''}.`
+          : '';
       setActiveView('list');
       notify({
         mode: 'modal',
-        tone: skippedCount > 0 ? 'warning' : 'success',
+        tone: skippedCount > 0 || result.skippedTaken.length > 0 ? 'warning' : 'success',
         title: 'CSV Import Complete',
         message:
-          skippedCount > 0
+          (skippedCount > 0
             ? `Successfully imported ${importedCount} travel ${
                 importedCount === 1 ? 'order' : 'orders'
               } into the database. ${skippedCount} flagged ${
                 skippedCount === 1 ? 'row was' : 'rows were'
               } skipped.`
-            : `Successfully imported all ${importedCount} travel ${
+            : `Successfully imported ${importedCount} travel ${
                 importedCount === 1 ? 'order' : 'orders'
-              } into the database.`,
+              } into the database.`) + takenNote,
       });
     } catch (err) {
       showActionError(err, 'Failed to import CSV orders.');
@@ -417,7 +439,16 @@ export default function App() {
         setConfirmDialog(null);
         try {
           const sampleInputs = buildSampleTravelOrders();
-          const count = await importTravelOrdersBulk(user, sampleInputs);
+          const { imported: count, skippedTaken } = await importTravelOrdersBulk(user, sampleInputs);
+          if (count === 0 && skippedTaken.length > 0) {
+            notify({
+              mode: 'modal',
+              tone: 'info',
+              title: 'Sample Orders Already Loaded',
+              message: 'The sample travel orders are already in the database.',
+            });
+            return;
+          }
           notify({
             mode: 'modal',
             tone: 'success',
@@ -440,36 +471,85 @@ export default function App() {
     }
     const existingSet = new Set(orders.map((o) => o.toNumber.trim().toUpperCase()));
     const newRows = localRows.filter((r) => !existingSet.has(r.toNumber.trim().toUpperCase()));
+    // Rows that cannot be saved stay in this browser instead of blocking the rest.
+    const invalidRows = newRows.filter((r) => getTravelOrderInputProblem(r) !== null);
+    const validRows = newRows.filter((r) => getTravelOrderInputProblem(r) === null);
+    const invalidNote =
+      invalidRows.length > 0
+        ? ` ${invalidRows.length} ${
+            invalidRows.length === 1 ? 'order has' : 'orders have'
+          } missing or invalid details (${invalidRows
+            .slice(0, 3)
+            .map((r) => `${r.toNumber}: ${getTravelOrderInputProblem(r)}`)
+            .join('; ')}${invalidRows.length > 3 ? '; …' : ''}) and will stay in this browser.`
+        : '';
 
     setConfirmDialog({
       title: 'Move Browser-Saved Orders to Database?',
       message:
-        newRows.length > 0
-          ? `Found ${localRows.length} orders saved in this browser (${newRows.length} new). Move them to your cloud database now?`
+        validRows.length > 0
+          ? `Found ${localRows.length} orders saved in this browser (${validRows.length} can be moved). Move them to your cloud database now?${invalidNote}`
+          : newRows.length > 0
+          ? `None of the ${newRows.length} new browser-saved orders can be moved as they are.${invalidNote}`
           : `All ${localRows.length} browser-saved orders are already in your database. Clear the old local copy?`,
-      confirmLabel: newRows.length > 0 ? `Move ${newRows.length} Orders` : 'Clear Old Local Copy',
+      confirmLabel:
+        validRows.length > 0
+          ? `Move ${validRows.length} Orders`
+          : newRows.length > 0
+          ? 'OK'
+          : 'Clear Old Local Copy',
       cancelLabel: 'Not Now',
       tone: 'primary',
       onConfirm: async () => {
         setConfirmDialog(null);
+        if (validRows.length === 0 && newRows.length > 0) return;
         try {
-          if (newRows.length > 0) {
-            await importTravelOrdersBulk(user, newRows);
+          let moved = 0;
+          let alreadyUsed: string[] = [];
+          if (validRows.length > 0) {
+            const result = await importTravelOrdersBulk(user, validRows);
+            moved = result.imported;
+            alreadyUsed = result.skippedTaken;
           }
-          clearLegacyLocalOrders();
-          setLegacyLocalCount(0);
+          replaceLegacyLocalOrders(invalidRows);
+          setLegacyLocalCount(invalidRows.length);
           notify({
             mode: 'modal',
-            tone: 'success',
+            tone: invalidRows.length > 0 || alreadyUsed.length > 0 ? 'warning' : 'success',
             title: 'Migration Complete',
             message:
-              newRows.length > 0
-                ? `Moved ${newRows.length} travel orders into your cloud database.`
-                : 'Cleared the old local browser cache.',
+              (validRows.length > 0
+                ? `Moved ${moved} travel orders into your cloud database.`
+                : 'Cleared the old local browser cache.') +
+              (alreadyUsed.length > 0
+                ? ` ${alreadyUsed.length} were skipped because their TO # is already used: ${alreadyUsed
+                    .slice(0, 10)
+                    .join(', ')}.`
+                : '') +
+              (invalidRows.length > 0
+                ? ` ${invalidRows.length} with invalid details remain in this browser.`
+                : ''),
           });
         } catch (err) {
           showActionError(err, 'Failed to migrate local orders.');
         }
+      },
+    });
+  };
+
+  const handleRequestIgnoreLegacy = () => {
+    setConfirmDialog({
+      title: 'Delete Browser-Saved Orders?',
+      message: `This permanently deletes the ${legacyLocalCount} travel ${
+        legacyLocalCount === 1 ? 'order' : 'orders'
+      } saved only in this browser. They have not been moved to the database and cannot be recovered.`,
+      confirmLabel: 'Yes, Delete Them',
+      cancelLabel: 'Keep Them',
+      tone: 'danger',
+      onConfirm: () => {
+        setConfirmDialog(null);
+        clearLegacyLocalOrders();
+        setLegacyLocalCount(0);
       },
     });
   };
@@ -688,13 +768,10 @@ export default function App() {
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
-                  onClick={() => {
-                    clearLegacyLocalOrders();
-                    setLegacyLocalCount(0);
-                  }}
+                  onClick={handleRequestIgnoreLegacy}
                   className="px-3 py-1.5 text-xs font-semibold text-slate-500 hover:text-slate-800 rounded-lg"
                 >
-                  Ignore
+                  Delete
                 </button>
                 <button
                   type="button"

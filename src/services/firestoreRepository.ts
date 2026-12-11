@@ -44,6 +44,23 @@ const LIMITS = {
   remarksMax: 500,
 };
 
+function isRealDate(iso: string): boolean {
+  const [y, m, d] = iso.split('-').map(Number);
+  if (y < 2000 || y > 2099) return false;
+  const date = new Date(Date.UTC(y, m - 1, d));
+  return date.getUTCFullYear() === y && date.getUTCMonth() === m - 1 && date.getUTCDate() === d;
+}
+
+/** Returns a reason the order would be rejected, or null when it is valid. */
+export function getTravelOrderInputProblem(input: TravelOrderInput): string | null {
+  try {
+    sanitizeAndValidateInput(input);
+    return null;
+  } catch (err) {
+    return err instanceof Error ? err.message : String(err);
+  }
+}
+
 function sanitizeAndValidateInput(input: TravelOrderInput): TravelOrderInput {
   const toNumber = input.toNumber.trim().slice(0, LIMITS.toNumberMax);
   const entryDate = input.entryDate.trim();
@@ -62,6 +79,15 @@ function sanitizeAndValidateInput(input: TravelOrderInput): TravelOrderInput {
     !LIMITS.datePattern.test(travelEndDate)
   ) {
     throw new Error('Invalid date format. Expected YYYY-MM-DD.');
+  }
+  for (const [label, value] of [
+    ['Entry date', entryDate],
+    ['Travel start date', travelStartDate],
+    ['Travel end date', travelEndDate],
+  ] as const) {
+    if (!isRealDate(value)) {
+      throw new Error(`${label} ${value} is not a real calendar date between 2000 and 2099.`);
+    }
   }
   if (travelEndDate < travelStartDate) {
     throw new Error('Travel end date must be on or after start date.');
@@ -405,6 +431,8 @@ export async function findTakenToNumbers(toNumbers: string[]): Promise<string[]>
 
 export interface BulkImportResult {
   imported: number;
+  /** Rows not saved because their TO # is already used in the database. */
+  skippedTaken: string[];
 }
 
 export class PartialImportError extends Error {
@@ -421,22 +449,24 @@ export class PartialImportError extends Error {
 export async function importTravelOrdersBulk(
   user: User,
   inputs: TravelOrderInput[]
-): Promise<number> {
+): Promise<BulkImportResult> {
   // 1. Validate every row before writing anything.
-  const sanitized = inputs.map(sanitizeAndValidateInput);
+  const allRows = inputs.map(sanitizeAndValidateInput);
 
   // 2. Duplicates inside the file itself.
   const seen = new Set<string>();
   const dupInFile = new Set<string>();
-  for (const item of sanitized) {
+  for (const item of allRows) {
     if (seen.has(item.toNumber)) dupInFile.add(item.toNumber);
     seen.add(item.toNumber);
   }
   if (dupInFile.size > 0) throw new DuplicateToNumberError(Array.from(dupInFile));
 
-  // 3. Numbers already used anywhere in the database (including other users).
-  const taken = await findTakenToNumbers(sanitized.map((i) => i.toNumber));
-  if (taken.length > 0) throw new DuplicateToNumberError(taken);
+  // 3. Numbers already used anywhere in the database (including other users'
+  //    orders that this user cannot see) are skipped and reported.
+  const taken = await findTakenToNumbers(allRows.map((i) => i.toNumber));
+  const takenSet = new Set(taken);
+  const sanitized = allRows.filter((i) => !takenSet.has(i.toNumber));
 
   // 4. Highest sequence per year, to move the shared counters forward.
   const maxPerYear = new Map<string, number>();
@@ -483,7 +513,7 @@ export async function importTravelOrdersBulk(
     }
   }
 
-  return totalImported;
+  return { imported: totalImported, skippedTaken: taken };
 }
 
 /**
@@ -589,6 +619,16 @@ export function readLegacyLocalOrders(): TravelOrderInput[] {
       }));
   } catch {
     return [];
+  }
+}
+
+/** Keeps only the given rows in the browser's legacy store. */
+export function replaceLegacyLocalOrders(rows: TravelOrderInput[]): void {
+  try {
+    if (rows.length === 0) localStorage.removeItem(LOCAL_STORAGE_KEY);
+    else localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(rows));
+  } catch {
+    // Ignore storage access errors
   }
 }
 

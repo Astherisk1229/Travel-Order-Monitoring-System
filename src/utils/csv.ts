@@ -35,12 +35,28 @@ function expandYear(yearStr: string): number {
  * RFC-4180 compliant CSV parser supporting quoted fields, embedded commas,
  * escaped double quotes (""), and CRLF/LF line endings.
  */
+export interface CsvMatrixResult {
+  rows: string[][];
+  /** 1-based line in the file where each row starts (parallel to rows). */
+  lineNumbers: number[];
+  /** 1-based line where a quote was opened and never closed, if any. */
+  unclosedQuoteLine: number | null;
+}
+
 export function parseCsvMatrix(text: string): string[][] {
+  return parseCsvMatrixDetailed(text).rows;
+}
+
+export function parseCsvMatrixDetailed(text: string): CsvMatrixResult {
   const cleaned = text.replace(/^\uFEFF/, '');
   const rows: string[][] = [];
+  const rowLines: number[] = [];
   let currentRow: string[] = [];
   let currentCell = '';
   let inQuotes = false;
+  let line = 1;
+  let rowStartLine = 1;
+  let quoteStartLine = 1;
 
   for (let i = 0; i < cleaned.length; i++) {
     const ch = cleaned[i];
@@ -53,25 +69,33 @@ export function parseCsvMatrix(text: string): string[][] {
       } else if (ch === '"') {
         inQuotes = false;
       } else {
+        if (ch === '\n' || (ch === '\r' && next !== '\n')) line++;
         currentCell += ch;
       }
     } else {
       if (ch === '"') {
         inQuotes = true;
+        quoteStartLine = line;
       } else if (ch === ',') {
         currentRow.push(currentCell.trim());
         currentCell = '';
       } else if (ch === '\r' && next === '\n') {
         currentRow.push(currentCell.trim());
         rows.push(currentRow);
+        rowLines.push(rowStartLine);
         currentRow = [];
         currentCell = '';
         i++;
+        line++;
+        rowStartLine = line;
       } else if (ch === '\n' || ch === '\r') {
         currentRow.push(currentCell.trim());
         rows.push(currentRow);
+        rowLines.push(rowStartLine);
         currentRow = [];
         currentCell = '';
+        line++;
+        rowStartLine = line;
       } else {
         currentCell += ch;
       }
@@ -81,9 +105,23 @@ export function parseCsvMatrix(text: string): string[][] {
   if (currentCell.length > 0 || currentRow.length > 0) {
     currentRow.push(currentCell.trim());
     rows.push(currentRow);
+    rowLines.push(rowStartLine);
   }
 
-  return rows.filter((row) => row.some((cell) => cell !== ''));
+  const keptRows: string[][] = [];
+  const keptLines: number[] = [];
+  rows.forEach((row, idx) => {
+    if (row.some((cell) => cell !== '')) {
+      keptRows.push(row);
+      keptLines.push(rowLines[idx]);
+    }
+  });
+
+  return {
+    rows: keptRows,
+    lineNumbers: keptLines,
+    unclosedQuoteLine: inQuotes ? quoteStartLine : null,
+  };
 }
 
 export function parseSingleDate(raw: string): string | null {
@@ -91,15 +129,15 @@ export function parseSingleDate(raw: string): string | null {
   if (!s) return null;
 
   // ISO: YYYY-MM-DD or YYYY/MM/DD
-  const isoMatch = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
+  const isoMatch = s.match(/^(\d{4})([-/])(\d{1,2})\2(\d{1,2})$/);
   if (isoMatch) {
-    return toISODate(Number(isoMatch[1]), Number(isoMatch[2]), Number(isoMatch[3]));
+    return toISODate(Number(isoMatch[1]), Number(isoMatch[3]), Number(isoMatch[4]));
   }
 
   // US style: M/D/YY or M/D/YYYY (also M-D-YY)
-  const usMatch = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2}|\d{4})$/);
+  const usMatch = s.match(/^(\d{1,2})([/-])(\d{1,2})\2(\d{2}|\d{4})$/);
   if (usMatch) {
-    return toISODate(expandYear(usMatch[3]), Number(usMatch[1]), Number(usMatch[2]));
+    return toISODate(expandYear(usMatch[4]), Number(usMatch[1]), Number(usMatch[3]));
   }
 
   // Month name: "Sep 15, 2026" or "15 Sep 2026"
@@ -183,10 +221,10 @@ export function parseTravelDateRange(
   }
 
   // 4. Two full dates separated by '-' (with optional spaces)
-  const twoDates = normalized.match(/^(.+?)\s*-\s*(.+)$/);
-  if (twoDates) {
-    const left = parseSingleDate(twoDates[1]);
-    const right = parseSingleDate(twoDates[2]);
+  //    (e.g. "2026-12-28 - 2027-01-02": the first '-' is inside a date)
+  for (let i = normalized.indexOf('-'); i !== -1; i = normalized.indexOf('-', i + 1)) {
+    const left = parseSingleDate(normalized.slice(0, i));
+    const right = parseSingleDate(normalized.slice(i + 1));
     if (left && right && right >= left) {
       return { start: left, end: right };
     }
@@ -271,10 +309,22 @@ function findColumnIndex(headers: string[], candidates: string[]): number {
 export function parseGoogleSheetCsv(
   csvText: string,
   existingOrders: TravelOrder[]
-): { rows: CsvParsedRow[]; missingRequiredColumns: string[] } {
-  const matrix = parseCsvMatrix(csvText);
+): { rows: CsvParsedRow[]; missingRequiredColumns: string[]; fileErrors: string[] } {
+  const detailed = parseCsvMatrixDetailed(csvText);
+  const matrix = detailed.rows;
+  const fileErrors: string[] = [];
+  if (detailed.unclosedQuoteLine !== null) {
+    fileErrors.push(
+      `Line ${detailed.unclosedQuoteLine} opens a quote (") that is never closed, so everything after it was read as one cell. Fix that line and load the file again.`
+    );
+  }
+  if (csvText.includes('\uFFFD')) {
+    fileErrors.push(
+      'Some characters could not be read (shown as \uFFFD). Save the sheet as "CSV UTF-8" and load it again.'
+    );
+  }
   if (matrix.length === 0) {
-    return { rows: [], missingRequiredColumns: ['Empty CSV file'] };
+    return { rows: [], missingRequiredColumns: ['Empty CSV file'], fileErrors };
   }
 
   const headers = matrix[0];
@@ -322,11 +372,11 @@ export function parseGoogleSheetCsv(
 
     const rawDate = idxDate !== -1 ? (rowCells[idxDate] ?? '').trim() : '';
     const rawTo = idxTo !== -1 ? (rowCells[idxTo] ?? '').trim() : '';
-    const rawName = idxName !== -1 ? (rowCells[idxName] ?? '').trim() : '';
+    const rawName = unguardCell(idxName !== -1 ? (rowCells[idxName] ?? '').trim() : '');
     const rawTravelDate = idxTravelDate !== -1 ? (rowCells[idxTravelDate] ?? '').trim() : '';
-    const rawDest = idxDest !== -1 ? (rowCells[idxDest] ?? '').trim() : '';
+    const rawDest = unguardCell(idxDest !== -1 ? (rowCells[idxDest] ?? '').trim() : '');
     const rawStatus = idxStatus !== -1 ? (rowCells[idxStatus] ?? '').trim() : '';
-    const rawRemarks = idxRemarks !== -1 ? (rowCells[idxRemarks] ?? '').trim() : '';
+    const rawRemarks = unguardCell(idxRemarks !== -1 ? (rowCells[idxRemarks] ?? '').trim() : '');
 
     // 1. Travel dates
     let travelStartDate = '';
@@ -381,7 +431,11 @@ export function parseGoogleSheetCsv(
     const isDuplicateToNumber =
       Boolean(toNumber) && (existingToNumbers.has(toKey) || seenInCsv.has(toKey));
     if (isDuplicateToNumber) {
-      warnings.push(`Duplicate TO # (${toNumber}) already exists`);
+      warnings.push(
+        existingToNumbers.has(toKey)
+          ? `TO # ${toNumber} already exists in the database`
+          : `TO # ${toNumber} appears more than once in this file`
+      );
     }
     if (toNumber) seenInCsv.add(toKey);
 
@@ -427,7 +481,7 @@ export function parseGoogleSheetCsv(
     }
 
     rows.push({
-      rowNumber: r + 1,
+      rowNumber: detailed.lineNumbers[r] ?? r + 1,
       raw,
       parsed: {
         toNumber,
@@ -446,11 +500,23 @@ export function parseGoogleSheetCsv(
     });
   }
 
-  return { rows, missingRequiredColumns };
+  return { rows, missingRequiredColumns, fileErrors };
 }
 
-function escapeCsvCell(value: string): string {
-  const s = value ?? '';
+/** Cells starting with these are treated as formulas by Excel/Sheets. */
+const FORMULA_TRIGGER = /^[=+\-@\t\r]/;
+
+/** Removes the apostrophe that guardFormula() adds, so exports re-import cleanly. */
+export function unguardCell(value: string): string {
+  return value.startsWith("'") && FORMULA_TRIGGER.test(value.slice(1)) ? value.slice(1) : value;
+}
+
+function guardFormula(value: string): string {
+  return FORMULA_TRIGGER.test(value) ? `'${value}` : value;
+}
+
+export function escapeCsvCell(value: string): string {
+  const s = guardFormula(value ?? '');
   if (s.includes(',') || s.includes('"') || s.includes('\n') || s.includes('\r')) {
     return `"${s.replace(/"/g, '""')}"`;
   }
