@@ -48,9 +48,9 @@
         },
         "destination": {
           "type": "string",
-          "description": "Travel destination city, municipality, or office.",
+          "description": "Travel destinations (one or more places, separated by \"; \").",
           "minLength": 1,
-          "maxLength": 160
+          "maxLength": 500
         },
         "classification": {
           "type": "string",

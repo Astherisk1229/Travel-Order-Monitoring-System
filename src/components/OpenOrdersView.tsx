@@ -9,6 +9,7 @@ import {
   isTravelEnded,
 } from '../utils/dates';
 import { InlineStatusSelect } from './StatusBadge';
+import { splitDestinations } from '../utils/destinationList';
 
 interface OpenOrdersViewProps {
   orders: TravelOrder[];
@@ -163,9 +164,11 @@ export const OpenOrdersView: React.FC<OpenOrdersViewProps> = ({
                         {formatTravelRange(order.travelStartDate, order.travelEndDate)}
                       </td>
                       <td className="py-3.5 px-4 align-top max-w-[240px]">
-                        <div className="text-slate-800 truncate" title={order.destination}>
-                          {order.destination}
-                        </div>
+                        {splitDestinations(order.destination).map((d, i) => (
+                          <div key={i} className="text-slate-800 truncate" title={d}>
+                            {d}
+                          </div>
+                        ))}
                         {order.remarks && (
                           <div className="text-xs text-slate-500 truncate mt-0.5" title={order.remarks}>
                             {order.remarks}
