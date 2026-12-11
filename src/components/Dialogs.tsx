@@ -85,6 +85,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({ dialog, onClose })
         <div className="px-6 py-4 bg-[#F8F9FB] border-t border-slate-200 flex items-center justify-end gap-3">
           <button
             type="button"
+            autoFocus
             onClick={onClose}
             className="min-h-[42px] px-4 py-2 text-[14px] font-semibold text-slate-700 bg-white border border-slate-300 rounded-xl hover:bg-slate-50 transition-colors"
           >
@@ -124,10 +125,18 @@ export const NotificationDialog: React.FC<NotificationDialogProps> = ({
   useEffect(() => {
     if (!notification || notification.mode !== 'modal') return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' || e.key === 'Enter') onClose();
+      if (e.key === 'Escape') {
+        e.stopImmediatePropagation();
+        onClose();
+      } else if (e.key === 'Enter') {
+        // Let a focused button (e.g. the action button) handle Enter itself.
+        if (e.target instanceof HTMLElement && e.target.tagName === 'BUTTON') return;
+        e.preventDefault();
+        onClose();
+      }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [notification, onClose]);
 
   if (!notification) return null;
@@ -166,7 +175,7 @@ export const NotificationDialog: React.FC<NotificationDialogProps> = ({
                 <h2 id="notification-dialog-title" className="text-lg font-bold text-slate-800">
                   {notification.title}
                 </h2>
-                <p className="mt-1.5 text-[15px] text-slate-600 leading-relaxed">
+                <p className="mt-1.5 text-[15px] text-slate-600 leading-relaxed break-words">
                   {notification.message}
                 </p>
               </div>
@@ -188,6 +197,7 @@ export const NotificationDialog: React.FC<NotificationDialogProps> = ({
             )}
             <button
               type="button"
+              autoFocus
               onClick={onClose}
               className="min-h-[40px] px-5 py-2 text-[14px] font-semibold text-white bg-[#2B4C7E] rounded-xl hover:bg-[#223D66] transition-colors"
             >
@@ -203,7 +213,7 @@ export const NotificationDialog: React.FC<NotificationDialogProps> = ({
     <div
       role="status"
       aria-live="polite"
-      className="fixed bottom-5 right-5 z-40 max-w-md w-[calc(100%-2.5rem)] bg-white border border-slate-200 rounded-2xl shadow-lg p-4 flex items-start gap-3"
+      className="fixed top-4 left-1/2 -translate-x-1/2 z-40 max-w-md w-[calc(100%-2.5rem)] bg-white border border-slate-200 rounded-2xl shadow-lg p-4 flex items-start gap-3"
     >
       <div
         className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
@@ -225,7 +235,7 @@ export const NotificationDialog: React.FC<NotificationDialogProps> = ({
 
       <div className="flex-1 min-w-0">
         <p className="text-[14px] font-bold text-slate-800">{notification.title}</p>
-        <p className="text-[13px] text-slate-600 mt-0.5 leading-snug">{notification.message}</p>
+        <p className="text-[13px] text-slate-600 mt-0.5 leading-snug break-words">{notification.message}</p>
         {notification.actionLabel && notification.onAction && (
           <button
             type="button"

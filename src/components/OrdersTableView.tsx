@@ -34,6 +34,11 @@ interface OrdersTableViewProps {
   onExported: (count: number) => void;
 }
 
+/** Lower-case and strip accents so "pena" finds "Peña". */
+function foldForSearch(value: string): string {
+  return (value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+}
+
 export const OrdersTableView: React.FC<OrdersTableViewProps> = ({
   orders,
   onStatusChange,
@@ -56,28 +61,46 @@ export const OrdersTableView: React.FC<OrdersTableViewProps> = ({
   const availableMonths = useMemo(() => {
     const set = new Set<string>();
     for (const o of orders) {
-      if (o.travelStartDate.length >= 7) set.add(o.travelStartDate.slice(0, 7));
       if (o.entryDate.length >= 7) set.add(o.entryDate.slice(0, 7));
+      // Every month the trip touches, so multi-month trips can be filtered.
+      if (o.travelStartDate.length >= 7 && o.travelEndDate.length >= 7) {
+        let [y, m] = o.travelStartDate.slice(0, 7).split('-').map(Number);
+        const endKey = o.travelEndDate.slice(0, 7);
+        for (let guard = 0; guard < 36; guard++) {
+          const key = `${y}-${String(m).padStart(2, '0')}`;
+          set.add(key);
+          if (key >= endKey) break;
+          m += 1;
+          if (m > 12) {
+            m = 1;
+            y += 1;
+          }
+        }
+      }
     }
     return Array.from(set).sort((a, b) => b.localeCompare(a));
   }, [orders]);
 
   const filteredAndSorted = useMemo(() => {
-    const q = filters.search.trim().toLowerCase();
+    const q = foldForSearch(filters.search.trim());
 
     const filtered = orders.filter((o) => {
       if (q) {
         const matches =
-          o.name.toLowerCase().includes(q) ||
-          o.toNumber.toLowerCase().includes(q) ||
-          o.destination.toLowerCase().includes(q);
+          foldForSearch(o.name).includes(q) ||
+          foldForSearch(o.toNumber).includes(q) ||
+          foldForSearch(o.destination).includes(q) ||
+          foldForSearch(o.remarks).includes(q);
         if (!matches) return false;
       }
       if (filters.month) {
-        const startsInMonth = o.travelStartDate.startsWith(filters.month);
-        const endsInMonth = o.travelEndDate.startsWith(filters.month);
+        // Matches trips that start, end or are under way in the month,
+        // and orders entered in that month.
+        const travelsInMonth =
+          o.travelStartDate.slice(0, 7) <= filters.month &&
+          o.travelEndDate.slice(0, 7) >= filters.month;
         const enteredInMonth = o.entryDate.startsWith(filters.month);
-        if (!startsInMonth && !endsInMonth && !enteredInMonth) return false;
+        if (!travelsInMonth && !enteredInMonth) return false;
       }
       if (filters.classification !== 'ALL' && o.classification !== filters.classification) {
         return false;
@@ -177,7 +200,7 @@ export const OrdersTableView: React.FC<OrdersTableViewProps> = ({
               type="text"
               value={filters.search}
               onChange={(e) => setFilters((prev) => ({ ...prev, search: e.target.value }))}
-              placeholder="Search name, TO #, or destination..."
+              placeholder="Search name, TO #, destination, or remarks..."
               aria-label="Search travel orders"
               className="w-full min-h-[42px] pl-10 pr-9 py-2 text-[15px] bg-[#FAFBFD] focus:bg-white border border-slate-200 rounded-xl text-slate-800 placeholder:text-slate-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2B4C7E]/30"
             />

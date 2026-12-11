@@ -104,7 +104,53 @@ service cloud.firestore {
       allow list, create, update, delete: if false;
     }
 
-    // 4. Travel Orders collection
+    // 4. TO number reservations. The document id IS the TO number, and a
+    //    reservation can only be created, never overwritten, so two orders
+    //    can never hold the same TO # (across all users).
+    function isValidToNumberId(val) {
+      return val is string && val.size() >= 7 && val.size() <= 12 && val.matches('^\\d{2}-\\d{4,}$');
+    }
+
+    match /toNumberLocks/{toNumber} {
+      allow get: if isSignedIn() && isVerified() && isValidToNumberId(toNumber);
+      allow list: if false;
+
+      allow create: if isSignedIn()
+        && isVerified()
+        && isValidToNumberId(toNumber)
+        && incoming().keys().hasAll(['orderId', 'ownerId'])
+        && incoming().keys().hasOnly(['orderId', 'ownerId'])
+        && isValidId(incoming().orderId)
+        && isValidId(incoming().ownerId)
+        && (incoming().ownerId == request.auth.uid || isAdmin());
+
+      allow update: if false;
+
+      allow delete: if isSignedIn()
+        && isVerified()
+        && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // 5. Yearly TO # counters (document id = two-digit year). They are only
+    //    written inside transactions, whose read preconditions keep them
+    //    consistent; uniqueness itself is guaranteed by toNumberLocks.
+    function isValidCounter(data) {
+      return data.keys().hasAll(['last'])
+        && data.keys().hasOnly(['last'])
+        && data.last is int
+        && data.last >= 1
+        && data.last <= 99999999;
+    }
+
+    match /toCounters/{yy} {
+      allow get: if isSignedIn() && isVerified() && yy.matches('^\\d{2}$');
+      allow list: if false;
+      allow create: if isSignedIn() && isVerified() && yy.matches('^\\d{2}$') && isValidCounter(incoming());
+      allow update: if isSignedIn() && isVerified() && isValidCounter(incoming());
+      allow delete: if false;
+    }
+
+    // 6. Travel Orders collection
     match /travelOrders/{orderId} {
       allow get: if isSignedIn() && isVerified() && isValidId(orderId) && (
         existing().ownerId == request.auth.uid || isAdmin()

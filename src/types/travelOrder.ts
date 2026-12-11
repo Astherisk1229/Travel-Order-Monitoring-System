@@ -28,6 +28,7 @@ export const ORDER_STATUSES: OrderStatus[] = [
 
 export interface TravelOrder {
   id: string;
+  ownerId?: string; // uid of the user who created the order (from Firestore)
   toNumber: string; // Format YY-NNNN, e.g. 26-5341
   entryDate: string; // YYYY-MM-DD
   name: string;
@@ -41,7 +42,7 @@ export interface TravelOrder {
   updatedAt: string; // ISO timestamp
 }
 
-export type TravelOrderInput = Omit<TravelOrder, 'id' | 'createdAt' | 'updatedAt'>;
+export type TravelOrderInput = Omit<TravelOrder, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>;
 
 export type NavView = 'new' | 'list' | 'open' | 'timeline' | 'summary';
 

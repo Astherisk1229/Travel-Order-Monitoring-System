@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, FileSpreadsheet, Upload, X } from 'lucide-react';
 import {
   Classification,
@@ -32,8 +32,30 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [csvText, setCsvText] = useState('');
   const [fileName, setFileName] = useState('');
-  const [skipDuplicates, setSkipDuplicates] = useState(true);
+  const [fileNote, setFileNote] = useState('');
   const [importing, setImporting] = useState(false);
+
+  const resetState = () => {
+    setCsvText('');
+    setFileName('');
+    setFileNote('');
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const handleClose = () => {
+    if (importing) return;
+    resetState();
+    onClose();
+  };
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) handleClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
 
   const parseResult = useMemo(() => {
     if (!csvText.trim()) return null;
@@ -47,14 +69,17 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
     for (const row of parseResult.rows) {
       if (row.errors.length > 0) {
         flagged.push(row);
-      } else if (skipDuplicates && row.isDuplicateToNumber) {
+      } else if (row.isDuplicateToNumber) {
+        // TO numbers must be unique, so duplicates are always skipped.
         flagged.push(row);
       } else {
         valid.push(row);
       }
     }
     return { validRows: valid, flaggedRows: flagged };
-  }, [parseResult, skipDuplicates]);
+  }, [parseResult]);
+
+  const hasFileErrors = Boolean(parseResult && parseResult.fileErrors.length > 0);
 
   if (!isOpen) return null;
 
@@ -62,15 +87,33 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
     setFileName(file.name);
+    setFileNote('');
     const reader = new FileReader();
     reader.onload = () => {
-      setCsvText(String(reader.result ?? ''));
+      const text = String(reader.result ?? '');
+      if (text.includes('\uFFFD')) {
+        // Not UTF-8 (e.g. "CSV (Comma delimited)" from Excel on Windows):
+        // read it again as Windows-1252 so names like "Peña" survive.
+        const fallback = new FileReader();
+        fallback.onload = () => {
+          setCsvText(String(fallback.result ?? ''));
+          setFileNote('This file was not saved as UTF-8, so it was read using the Windows character set. Check that names with ñ or accents look right below.');
+        };
+        fallback.readAsText(file, 'windows-1252');
+        return;
+      }
+      if (!text.trim()) {
+        setFileNote('This file is empty.');
+      }
+      setCsvText(text);
     };
-    reader.readAsText(file);
+    reader.readAsText(file, 'utf-8');
+    // Allow choosing the same file again later.
+    e.target.value = '';
   };
 
   const handleConfirmImport = async () => {
-    if (validRows.length === 0 || importing) return;
+    if (validRows.length === 0 || importing || hasFileErrors) return;
     setImporting(true);
     try {
       const inputs: TravelOrderInput[] = validRows.map((r) => ({
@@ -85,9 +128,10 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
         remarks: r.parsed.remarks ?? '',
       }));
       await onImport(inputs, flaggedRows.length);
-      setCsvText('');
-      setFileName('');
+      resetState();
       onClose();
+    } catch {
+      // The error was already shown; keep the preview so the user can retry.
     } finally {
       setImporting(false);
     }
@@ -110,7 +154,7 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleClose}
             aria-label="Close import dialog"
             className="p-2 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg"
           >
@@ -149,6 +193,7 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
                 onClick={() => {
                   setCsvText(SAMPLE_SHEET_CSV);
                   setFileName('sample-sheet.csv');
+                  setFileNote('');
                 }}
                 className="min-h-[40px] px-3 py-2 text-sm font-semibold text-[#2B4C7E] hover:bg-[#EEF3FA] rounded-xl whitespace-nowrap"
               >
@@ -174,8 +219,23 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
             />
           </div>
 
+          {fileNote && (
+            <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-sm text-amber-900 font-medium">
+              {fileNote}
+            </div>
+          )}
+
           {parseResult && (
             <div className="space-y-4">
+              {parseResult.fileErrors.map((msg) => (
+                <div
+                  key={msg}
+                  role="alert"
+                  className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-sm text-rose-800 font-medium"
+                >
+                  {msg}
+                </div>
+              ))}
               {parseResult.missingRequiredColumns.length > 0 && (
                 <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-sm text-rose-800 font-medium">
                   Missing expected columns: {parseResult.missingRequiredColumns.join(', ')}
@@ -194,15 +254,9 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
                   </span>
                 </div>
 
-                <label className="inline-flex items-center gap-2 text-sm font-medium text-slate-700 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={skipDuplicates}
-                    onChange={(e) => setSkipDuplicates(e.target.checked)}
-                    className="w-4 h-4 rounded border-slate-300 text-[#2B4C7E]"
-                  />
-                  Skip duplicate TO # rows
-                </label>
+                <span className="text-xs text-slate-500">
+                  Rows whose TO # already exists are always skipped.
+                </span>
               </div>
 
               {flaggedRows.length > 0 && (
@@ -231,7 +285,12 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
                             </td>
                             <td className="py-2 px-3">{r.parsed.name || '—'}</td>
                             <td className="py-2 px-3 text-rose-700 font-medium">
-                              {[...r.errors, ...(r.isDuplicateToNumber ? ['Duplicate TO #'] : [])].join(' · ')}
+                              {[
+                                ...r.errors,
+                                ...(r.isDuplicateToNumber
+                                  ? r.warnings.filter((w) => w.startsWith('TO #'))
+                                  : []),
+                              ].join(' · ')}
                             </td>
                           </tr>
                         ))}
@@ -256,6 +315,7 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
                           <th className="py-2 px-3">Destination</th>
                           <th className="py-2 px-3">Class</th>
                           <th className="py-2 px-3">Status</th>
+                          <th className="py-2 px-3">Notes</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
@@ -271,6 +331,9 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
                             <td className="py-2 px-3">{r.parsed.destination}</td>
                             <td className="py-2 px-3">{r.parsed.classification}</td>
                             <td className="py-2 px-3">{r.parsed.status}</td>
+                            <td className="py-2 px-3 text-amber-800 text-xs">
+                              {r.warnings.join(' · ')}
+                            </td>
                           </tr>
                         ))}
                       </tbody>
@@ -285,14 +348,14 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
         <div className="px-6 py-4 bg-[#F8F9FB] border-t border-slate-200 flex items-center justify-end gap-3 shrink-0">
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleClose}
             className="min-h-[40px] px-4 py-2 text-sm font-semibold text-slate-700 bg-white border border-slate-300 rounded-xl hover:bg-slate-50"
           >
             Cancel Import
           </button>
           <button
             type="button"
-            disabled={validRows.length === 0 || importing}
+            disabled={validRows.length === 0 || importing || hasFileErrors}
             onClick={() => void handleConfirmImport()}
             className="min-h-[40px] px-5 py-2 text-sm font-semibold text-white bg-[#2B4C7E] rounded-xl hover:bg-[#223D66] disabled:opacity-50"
           >

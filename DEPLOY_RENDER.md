@@ -48,7 +48,22 @@ Without this, the Google sign-in popup fails with `auth/unauthorized-domain`.
 3. Add `travel-order-monitoring-system.onrender.com` (your actual Render
    hostname, no `https://`).
 
-### 4. Test
+### 4. Publish the Firestore rules (required after every change to `firestore.rules`)
+The app reserves each TO # in a `toNumberLocks` collection and keeps yearly
+counters in `toCounters`. The rules for both live in `firestore.rules`; until
+they are published, **every save fails with a permission error**.
+
+1. Firebase console → **Firestore Database → Rules**.
+2. Replace the rules with the contents of `firestore.rules` and click **Publish**.
+3. Publish the rules **before** the new app version goes live.
+
+(With the Firebase CLI: `firebase deploy --only firestore:rules`.)
+
+After the first sign-in with the new version, each user's browser reserves the
+TO numbers of their existing orders once. Signing in once as the admin does
+this for every order.
+
+### 5. Test
 Open the Render URL, sign in with Google, and create or load a travel order.
 
 ## Notes

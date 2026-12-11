@@ -16,6 +16,9 @@
 4. **Server Timestamps**: `createdAt == request.time` on create; `updatedAt == request.time` on create and update.
 5. **Path Hardening**: `{orderId}` must match `^[a-zA-Z0-9_\-]+$` and length `<= 128`.
 
+6. **Unique TO numbers**: `/toNumberLocks/{toNumber}` holds `{orderId, ownerId}`. It can be created (by its owner, or by an admin on another user's behalf) but never updated, so a TO # can only be reserved once across all users. The client writes the reservation in the same transaction or batch as the order; deleting an order or changing its TO # releases the old reservation (owner or admin only). Reservations can be read one at a time by any verified user but never listed.
+7. **TO counters**: `/toCounters/{yy}` holds `{last: int}`, written only inside transactions. Auto-numbering starts after the counter and skips any reserved number.
+
 ## 2. The "Dirty Dozen" Adversarial Payloads (Must Return PERMISSION_DENIED)
 1. Unauthenticated read/list on `/travelOrders`.
 2. Unverified email user (`email_verified: false`) attempting create/read, even with matching admin email.

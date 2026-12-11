@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import {
   BarChart3,
@@ -25,9 +25,12 @@ import {
   clearLegacyLocalOrders,
   createTravelOrderDoc,
   deleteTravelOrderDoc,
+  getTravelOrderInputProblem,
   importTravelOrdersBulk,
+  replaceLegacyLocalOrders,
   readLegacyLocalOrders,
   subscribeTravelOrders,
+  syncToNumberReservations,
   updateTravelOrderFullDoc,
   updateTravelOrderStatusDoc,
 } from './services/firestoreRepository';
@@ -99,6 +102,17 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [notification]);
 
+  // Warn before reloading or closing the tab with a half-filled new order.
+  useEffect(() => {
+    if (!isNewFormDirty || activeView !== 'new') return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [isNewFormDirty, activeView]);
+
   // Auth Readiness Gate
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
@@ -119,11 +133,16 @@ export default function App() {
     setDbError(null);
     setLegacyLocalCount(readLegacyLocalOrders().length);
 
+    let synced = false;
     const unsubscribe = subscribeTravelOrders(
       user,
       (items) => {
         setOrders(items);
         setLoading(false);
+        if (!synced) {
+          synced = true;
+          void syncToNumberReservations(user, items);
+        }
       },
       (err) => {
         setLoading(false);
@@ -179,6 +198,7 @@ export default function App() {
     });
   };
 
+  const navigateToRef = useRef<(target: NavView) => void>(() => undefined);
   const navigateTo = (target: NavView) => {
     setMobileMenuOpen(false);
     if (activeView === 'new' && target !== 'new' && isNewFormDirty) {
@@ -198,6 +218,7 @@ export default function App() {
     }
     setActiveView(target);
   };
+  navigateToRef.current = navigateTo;
 
   const showActionError = (err: unknown, fallback: string) => {
     const msg = err instanceof Error ? err.message : fallback;
@@ -211,10 +232,15 @@ export default function App() {
     });
   };
 
-  const handleCreateOrder = async (input: TravelOrderInput, addAnother: boolean) => {
-    if (!user) return;
+  const handleCreateOrder = async (
+    input: TravelOrderInput,
+    addAnother: boolean,
+    autoNumber: boolean
+  ) => {
+    if (!user) throw new Error('You are signed out. Please sign in again to save.');
     try {
-      const created = await createTravelOrderDoc(user, input);
+      const created = await createTravelOrderDoc(user, input, { autoNumber });
+      const numberChanged = autoNumber && created.toNumber !== input.toNumber;
       setIsNewFormDirty(false);
 
       if (addAnother) {
@@ -222,9 +248,13 @@ export default function App() {
           mode: 'banner',
           tone: 'success',
           title: `Saved TO # ${created.toNumber}`,
-          message: `${created.name} (${created.destination}) saved to database. Ready for next order.`,
+          message: `${created.name} (${created.destination}) saved to database.${
+            numberChanged
+              ? ` ${input.toNumber} was already used by another order, so this one got ${created.toNumber}.`
+              : ''
+          } Ready for next order.`,
           actionLabel: 'View in All Orders',
-          onAction: () => setActiveView('list'),
+          onAction: () => navigateToRef.current('list'),
         });
       } else {
         setActiveView('list');
@@ -235,7 +265,11 @@ export default function App() {
           message: `TO # ${created.toNumber} for ${created.name} (${formatTravelRange(
             created.travelStartDate,
             created.travelEndDate
-          )}) has been saved to the database.`,
+          )}) has been saved to the database.${
+            numberChanged
+              ? ` (${input.toNumber} was already used by another order, so the next free number was used.)`
+              : ''
+          }`,
           actionLabel: 'Add Another TO',
           onAction: () => setActiveView('new'),
         });
@@ -295,8 +329,15 @@ export default function App() {
   };
 
   const handleEditSave = async (id: string, patch: Partial<TravelOrderInput>) => {
+    if (!user) throw new Error('You are signed out. Please sign in again to save.');
     const existing = orders.find((o) => o.id === id);
-    if (!existing) return;
+    if (!existing) {
+      const err = new Error(
+        'This travel order was deleted by someone else, so your changes could not be saved.'
+      );
+      showActionError(err, err.message);
+      throw err;
+    }
     const merged: TravelOrderInput = {
       toNumber: patch.toNumber ?? existing.toNumber,
       entryDate: patch.entryDate ?? existing.entryDate,
@@ -309,7 +350,7 @@ export default function App() {
       remarks: patch.remarks ?? existing.remarks,
     };
     try {
-      await updateTravelOrderFullDoc(id, merged);
+      await updateTravelOrderFullDoc(user, id, merged, existing.toNumber);
       notify({
         mode: 'banner',
         tone: 'success',
@@ -336,7 +377,8 @@ export default function App() {
       onConfirm: async () => {
         setConfirmDialog(null);
         try {
-          await deleteTravelOrderDoc(order.id);
+          if (!user) return;
+          await deleteTravelOrderDoc(user, order.id, order.toNumber);
           notify({
             mode: 'banner',
             tone: 'info',
@@ -353,22 +395,31 @@ export default function App() {
   const handleImportBulk = async (inputs: TravelOrderInput[], skippedCount: number) => {
     if (!user) return;
     try {
-      const importedCount = await importTravelOrdersBulk(user, inputs);
+      const result = await importTravelOrdersBulk(user, inputs);
+      const importedCount = result.imported;
+      const takenNote =
+        result.skippedTaken.length > 0
+          ? ` ${result.skippedTaken.length} more ${
+              result.skippedTaken.length === 1 ? 'row was' : 'rows were'
+            } skipped because the TO # is already used by another order: ${result.skippedTaken
+              .slice(0, 10)
+              .join(', ')}${result.skippedTaken.length > 10 ? ', …' : ''}.`
+          : '';
       setActiveView('list');
       notify({
         mode: 'modal',
-        tone: skippedCount > 0 ? 'warning' : 'success',
+        tone: skippedCount > 0 || result.skippedTaken.length > 0 ? 'warning' : 'success',
         title: 'CSV Import Complete',
         message:
-          skippedCount > 0
+          (skippedCount > 0
             ? `Successfully imported ${importedCount} travel ${
                 importedCount === 1 ? 'order' : 'orders'
               } into the database. ${skippedCount} flagged ${
                 skippedCount === 1 ? 'row was' : 'rows were'
               } skipped.`
-            : `Successfully imported all ${importedCount} travel ${
+            : `Successfully imported ${importedCount} travel ${
                 importedCount === 1 ? 'order' : 'orders'
-              } into the database.`,
+              } into the database.`) + takenNote,
       });
     } catch (err) {
       showActionError(err, 'Failed to import CSV orders.');
@@ -388,7 +439,16 @@ export default function App() {
         setConfirmDialog(null);
         try {
           const sampleInputs = buildSampleTravelOrders();
-          const count = await importTravelOrdersBulk(user, sampleInputs);
+          const { imported: count, skippedTaken } = await importTravelOrdersBulk(user, sampleInputs);
+          if (count === 0 && skippedTaken.length > 0) {
+            notify({
+              mode: 'modal',
+              tone: 'info',
+              title: 'Sample Orders Already Loaded',
+              message: 'The sample travel orders are already in the database.',
+            });
+            return;
+          }
           notify({
             mode: 'modal',
             tone: 'success',
@@ -411,36 +471,85 @@ export default function App() {
     }
     const existingSet = new Set(orders.map((o) => o.toNumber.trim().toUpperCase()));
     const newRows = localRows.filter((r) => !existingSet.has(r.toNumber.trim().toUpperCase()));
+    // Rows that cannot be saved stay in this browser instead of blocking the rest.
+    const invalidRows = newRows.filter((r) => getTravelOrderInputProblem(r) !== null);
+    const validRows = newRows.filter((r) => getTravelOrderInputProblem(r) === null);
+    const invalidNote =
+      invalidRows.length > 0
+        ? ` ${invalidRows.length} ${
+            invalidRows.length === 1 ? 'order has' : 'orders have'
+          } missing or invalid details (${invalidRows
+            .slice(0, 3)
+            .map((r) => `${r.toNumber}: ${getTravelOrderInputProblem(r)}`)
+            .join('; ')}${invalidRows.length > 3 ? '; …' : ''}) and will stay in this browser.`
+        : '';
 
     setConfirmDialog({
       title: 'Move Browser-Saved Orders to Database?',
       message:
-        newRows.length > 0
-          ? `Found ${localRows.length} orders saved in this browser (${newRows.length} new). Move them to your cloud database now?`
+        validRows.length > 0
+          ? `Found ${localRows.length} orders saved in this browser (${validRows.length} can be moved). Move them to your cloud database now?${invalidNote}`
+          : newRows.length > 0
+          ? `None of the ${newRows.length} new browser-saved orders can be moved as they are.${invalidNote}`
           : `All ${localRows.length} browser-saved orders are already in your database. Clear the old local copy?`,
-      confirmLabel: newRows.length > 0 ? `Move ${newRows.length} Orders` : 'Clear Old Local Copy',
+      confirmLabel:
+        validRows.length > 0
+          ? `Move ${validRows.length} Orders`
+          : newRows.length > 0
+          ? 'OK'
+          : 'Clear Old Local Copy',
       cancelLabel: 'Not Now',
       tone: 'primary',
       onConfirm: async () => {
         setConfirmDialog(null);
+        if (validRows.length === 0 && newRows.length > 0) return;
         try {
-          if (newRows.length > 0) {
-            await importTravelOrdersBulk(user, newRows);
+          let moved = 0;
+          let alreadyUsed: string[] = [];
+          if (validRows.length > 0) {
+            const result = await importTravelOrdersBulk(user, validRows);
+            moved = result.imported;
+            alreadyUsed = result.skippedTaken;
           }
-          clearLegacyLocalOrders();
-          setLegacyLocalCount(0);
+          replaceLegacyLocalOrders(invalidRows);
+          setLegacyLocalCount(invalidRows.length);
           notify({
             mode: 'modal',
-            tone: 'success',
+            tone: invalidRows.length > 0 || alreadyUsed.length > 0 ? 'warning' : 'success',
             title: 'Migration Complete',
             message:
-              newRows.length > 0
-                ? `Moved ${newRows.length} travel orders into your cloud database.`
-                : 'Cleared the old local browser cache.',
+              (validRows.length > 0
+                ? `Moved ${moved} travel orders into your cloud database.`
+                : 'Cleared the old local browser cache.') +
+              (alreadyUsed.length > 0
+                ? ` ${alreadyUsed.length} were skipped because their TO # is already used: ${alreadyUsed
+                    .slice(0, 10)
+                    .join(', ')}.`
+                : '') +
+              (invalidRows.length > 0
+                ? ` ${invalidRows.length} with invalid details remain in this browser.`
+                : ''),
           });
         } catch (err) {
           showActionError(err, 'Failed to migrate local orders.');
         }
+      },
+    });
+  };
+
+  const handleRequestIgnoreLegacy = () => {
+    setConfirmDialog({
+      title: 'Delete Browser-Saved Orders?',
+      message: `This permanently deletes the ${legacyLocalCount} travel ${
+        legacyLocalCount === 1 ? 'order' : 'orders'
+      } saved only in this browser. They have not been moved to the database and cannot be recovered.`,
+      confirmLabel: 'Yes, Delete Them',
+      cancelLabel: 'Keep Them',
+      tone: 'danger',
+      onConfirm: () => {
+        setConfirmDialog(null);
+        clearLegacyLocalOrders();
+        setLegacyLocalCount(0);
       },
     });
   };
@@ -659,13 +768,10 @@ export default function App() {
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
-                  onClick={() => {
-                    clearLegacyLocalOrders();
-                    setLegacyLocalCount(0);
-                  }}
+                  onClick={handleRequestIgnoreLegacy}
                   className="px-3 py-1.5 text-xs font-semibold text-slate-500 hover:text-slate-800 rounded-lg"
                 >
-                  Ignore
+                  Delete
                 </button>
                 <button
                   type="button"
