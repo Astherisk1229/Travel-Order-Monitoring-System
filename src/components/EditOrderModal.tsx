@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Lock, Unlock, X } from 'lucide-react';
 import {
-  CLASSIFICATIONS,
   Classification,
   ORDER_STATUSES,
   OrderStatus,
@@ -14,9 +13,12 @@ import {
   searchTravellerOptions,
 } from '../utils/travellers';
 import { preloadBarangays, searchDestinations } from '../data/destinations';
+import { ClassificationTabs, classificationFromShortcut } from './ClassificationTabs';
 import { DestinationsInput } from './DestinationsInput';
 import {
+  MAX_DESTINATIONS,
   collectKnownDestinations,
+  countDestinations,
   joinDestinations,
   splitDestinations,
 } from '../utils/destinationList';
@@ -147,6 +149,10 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
       setError('Destination is required.');
       return;
     }
+    if (countDestinations(destination) > MAX_DESTINATIONS) {
+      setError(`An order can have at most ${MAX_DESTINATIONS} destinations.`);
+      return;
+    }
 
     setSaving(true);
     try {
@@ -194,7 +200,17 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
           </button>
         </div>
 
-        <form onSubmit={(e) => void handleSubmit(e)} className="p-6 space-y-5">
+        <form
+          onSubmit={(e) => void handleSubmit(e)}
+          onKeyDown={(e) => {
+            const tab = classificationFromShortcut(e);
+            if (tab) {
+              e.preventDefault();
+              setClassification(tab);
+            }
+          }}
+          className="p-6 space-y-5"
+        >
           {error && (
             <div
               role="alert"
@@ -323,28 +339,14 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
             required
           />
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label
-                htmlFor="edit-classification"
-                className="block text-[14px] font-semibold text-slate-700 mb-1.5"
-              >
-                Classification
-              </label>
-              <select
-                id="edit-classification"
-                value={classification}
-                onChange={(e) => setClassification(e.target.value as Classification)}
-                className={fieldCls}
-              >
-                {CLASSIFICATIONS.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-              </select>
-            </div>
+          <ClassificationTabs
+            labelId="edit-classification-label"
+            value={classification}
+            onChange={setClassification}
+            hint="Alt+1 / Alt+2 / Alt+3"
+          />
 
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label
                 htmlFor="edit-status"

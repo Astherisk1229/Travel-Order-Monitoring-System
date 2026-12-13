@@ -7,6 +7,14 @@
  */
 export const DESTINATION_SEPARATOR = '; ';
 
+/** Most places one travel order may list. */
+export const MAX_DESTINATIONS = 10;
+
+/** Number of places in a stored destination value (at least 1 for a non-empty value). */
+export function countDestinations(value: string | null | undefined): number {
+  return splitDestinations(value).length;
+}
+
 export function splitDestinations(value: string | null | undefined): string[] {
   return String(value ?? '')
     .split(';')

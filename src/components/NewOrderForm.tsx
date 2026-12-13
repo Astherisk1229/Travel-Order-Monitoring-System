@@ -18,8 +18,14 @@ import {
 } from '../utils/travellers';
 import { preloadBarangays, searchDestinations } from '../data/destinations';
 import { AutocompleteInput } from './AutocompleteInput';
+import { ClassificationTabs, classificationFromShortcut } from './ClassificationTabs';
 import { DestinationsInput } from './DestinationsInput';
-import { collectKnownDestinations, joinDestinations } from '../utils/destinationList';
+import {
+  MAX_DESTINATIONS,
+  collectKnownDestinations,
+  countDestinations,
+  joinDestinations,
+} from '../utils/destinationList';
 import { STATUS_STYLES } from './StatusBadge';
 
 interface NewOrderFormProps {
@@ -30,11 +36,6 @@ interface NewOrderFormProps {
 
 const CLASSIFICATION_STORAGE_KEY = 'toms_new_order_classification_v1';
 
-const CLASSIFICATION_HINTS: Record<Classification, string> = {
-  [Classification.Regular]: 'Alt+1',
-  [Classification.Split]: 'Alt+2',
-  [Classification.Vista]: 'Alt+3',
-};
 
 function readStickyClassification(): Classification {
   try {
@@ -182,6 +183,9 @@ export const NewOrderForm: React.FC<NewOrderFormProps> = ({
       nextErrors.travelEndDate = 'End date must be on or after start date.';
     }
     if (!destination) nextErrors.destination = 'Destination is required.';
+    else if (countDestinations(destination) > MAX_DESTINATIONS) {
+      nextErrors.destination = `An order can have at most ${MAX_DESTINATIONS} destinations.`;
+    }
 
     setErrors(nextErrors);
     return Object.keys(nextErrors).length === 0;
@@ -241,10 +245,10 @@ export const NewOrderForm: React.FC<NewOrderFormProps> = ({
   };
 
   const handleFormKeyDown = (e: React.KeyboardEvent<HTMLFormElement>) => {
-    const tabIndex = e.altKey ? ['1', '2', '3'].indexOf(e.key) : -1;
-    if (tabIndex >= 0 && CLASSIFICATIONS[tabIndex]) {
+    const tab = classificationFromShortcut(e);
+    if (tab) {
       e.preventDefault();
-      setClassification(CLASSIFICATIONS[tabIndex]);
+      setClassification(tab);
     } else if (e.altKey && e.key.toLowerCase() === 's') {
       e.preventDefault();
       void submitForm(false);
@@ -272,38 +276,13 @@ export const NewOrderForm: React.FC<NewOrderFormProps> = ({
           </div>
         </div>
 
-        <p id="classification-label" className="text-[14px] font-semibold text-slate-700 mb-1.5">
-          Classification
-          <span className="ml-2 text-xs font-normal text-slate-400">
-            stays selected for the next order
-          </span>
-        </p>
-        <div
-          role="radiogroup"
-          aria-labelledby="classification-label"
-          className="mb-6 grid grid-cols-3 gap-1 p-1 bg-[#F3F5F8] border border-slate-200/80 rounded-xl"
-        >
-          {CLASSIFICATIONS.map((c) => {
-            const active = classification === c;
-            return (
-              <button
-                key={c}
-                type="button"
-                role="radio"
-                aria-checked={active}
-                onClick={() => setClassification(c)}
-                title={`${c} (${CLASSIFICATION_HINTS[c]})`}
-                className={`min-h-[44px] px-3 py-2 rounded-lg text-[15px] font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2B4C7E]/40 ${
-                  active
-                    ? 'bg-[#2B4C7E] text-white shadow-sm'
-                    : 'text-slate-600 hover:bg-white hover:text-slate-900'
-                }`}
-              >
-                {c}
-              </button>
-            );
-          })}
-        </div>
+        <ClassificationTabs
+          labelId="classification-label"
+          value={classification}
+          onChange={setClassification}
+          hint="stays selected for the next order"
+          className="mb-6"
+        />
 
         <form
           onSubmit={(e) => {

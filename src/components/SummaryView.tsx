@@ -7,6 +7,7 @@ import {
   TravelOrder,
 } from '../types/travelOrder';
 import { formatMonthLabel, getTodayISO } from '../utils/dates';
+import { countDestinations } from '../utils/destinationList';
 
 interface SummaryViewProps {
   orders: TravelOrder[];
@@ -63,9 +64,11 @@ export const SummaryView: React.FC<SummaryViewProps> = ({ orders }) => {
       const key = o.travelStartDate.slice(0, 7);
       if (!key.startsWith(`${selectedYear}-`)) continue;
       const bucket = map.get(key) ?? emptyBucket(key);
-      bucket.total += 1;
-      bucket.byClass[o.classification] = (bucket.byClass[o.classification] ?? 0) + 1;
-      bucket.byStatus[o.status] = (bucket.byStatus[o.status] ?? 0) + 1;
+      // Each destination counts separately: an order to 3 places counts as 3.
+      const n = Math.max(1, countDestinations(o.destination));
+      bucket.total += n;
+      bucket.byClass[o.classification] = (bucket.byClass[o.classification] ?? 0) + n;
+      bucket.byStatus[o.status] = (bucket.byStatus[o.status] ?? 0) + n;
       map.set(key, bucket);
     }
 
@@ -96,7 +99,8 @@ export const SummaryView: React.FC<SummaryViewProps> = ({ orders }) => {
             {formatMonthLabel(activeMonthBucket.monthKey)} Overview
           </h2>
           <p className="text-sm text-slate-500 mt-0.5">
-            Select a year or month to inspect classification and status counts.
+            Select a year or month to inspect classification and status counts. Each destination
+            counts separately, so an order to 3 places counts as 3.
           </p>
         </div>
 

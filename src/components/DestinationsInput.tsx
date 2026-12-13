@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Plus, X } from 'lucide-react';
 import { AutocompleteInput, AutocompleteOption } from './AutocompleteInput';
+import { MAX_DESTINATIONS } from '../utils/destinationList';
 
 interface DestinationsInputProps {
   idPrefix: string;
@@ -45,7 +46,8 @@ export const DestinationsInput: React.FC<DestinationsInputProps> = ({
     onChange([...rows, '']);
   };
 
-  const canAdd = rows[rows.length - 1].trim() !== '';
+  const atLimit = rows.length >= MAX_DESTINATIONS;
+  const canAdd = !atLimit && rows[rows.length - 1].trim() !== '';
 
   return (
     <div className="space-y-3">
@@ -82,12 +84,23 @@ export const DestinationsInput: React.FC<DestinationsInputProps> = ({
         type="button"
         onClick={addRow}
         disabled={!canAdd}
-        title={canAdd ? undefined : 'Fill in the destination above first'}
+        title={
+          atLimit
+            ? `An order can have at most ${MAX_DESTINATIONS} destinations`
+            : canAdd
+              ? undefined
+              : 'Fill in the destination above first'
+        }
         className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#2B4C7E] px-2 py-1.5 rounded-lg hover:bg-[#EEF3FA] transition-colors disabled:opacity-40 disabled:hover:bg-transparent disabled:cursor-not-allowed"
       >
         <Plus className="w-4 h-4" />
         Add another destination
       </button>
+      {atLimit && (
+        <p className="text-xs text-slate-500 px-2">
+          Maximum of {MAX_DESTINATIONS} destinations per order.
+        </p>
+      )}
     </div>
   );
 };

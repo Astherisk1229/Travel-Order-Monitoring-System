@@ -79,7 +79,7 @@ service cloud.firestore {
       && data.travelEndDate >= data.travelStartDate
       && data.destination is string
       && data.destination.size() >= 1
-      && data.destination.size() <= 500
+      && data.destination.size() <= 1000
       && isValidClassification(data.classification)
       && isValidStatus(data.status)
       && data.remarks is string
