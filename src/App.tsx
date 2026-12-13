@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, User } from 'firebase/auth';
 import {
   BarChart3,
   CalendarRange,
@@ -7,8 +6,6 @@ import {
   ClockAlert,
   Database,
   FilePlus2,
-  LogIn,
-  LogOut,
   Menu,
   Upload,
   X,
@@ -19,9 +16,9 @@ import {
   TravelOrder,
   TravelOrderInput,
 } from './types/travelOrder';
-import { auth, signInWithGoogle, signOutUser } from './firebase';
 import { buildSampleTravelOrders } from './services/storage';
 import {
+  SHARED_ACTOR,
   clearLegacyLocalOrders,
   createTravelOrderDoc,
   deleteTravelOrderDoc,
@@ -73,10 +70,8 @@ const VIEW_META: Record<NavView, { title: string; subtitle: string }> = {
 };
 
 export default function App() {
-  const [authReady, setAuthReady] = useState(false);
-  const [user, setUser] = useState<User | null>(null);
-  const [signingIn, setSigningIn] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
+  // No sign-in: everyone who opens the app works on the same shared records.
+  const user = SHARED_ACTOR;
 
   const [orders, setOrders] = useState<TravelOrder[]>([]);
   const [loading, setLoading] = useState(true);
@@ -113,22 +108,8 @@ export default function App() {
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
   }, [isNewFormDirty, activeView]);
 
-  // Auth Readiness Gate
+  // Live Firestore subscription
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
-      setUser(nextUser);
-      setAuthReady(true);
-      if (!nextUser) {
-        setOrders([]);
-        setLoading(false);
-      }
-    });
-    return unsubscribe;
-  }, []);
-
-  // Live Firestore subscription (gated on authReady + verified user)
-  useEffect(() => {
-    if (!authReady || !user) return;
     setLoading(true);
     setDbError(null);
     setLegacyLocalCount(readLegacyLocalOrders().length);
@@ -151,7 +132,7 @@ export default function App() {
     );
 
     return unsubscribe;
-  }, [authReady, user]);
+  }, [user]);
 
   const todayIso = getTodayISO();
 
@@ -162,41 +143,6 @@ export default function App() {
     const ended = open.filter((o) => isTravelEnded(o.travelEndDate, todayIso));
     return { openCount: open.length, endedCount: ended.length };
   }, [orders, todayIso]);
-
-  const handleSignIn = async () => {
-    setSigningIn(true);
-    setAuthError(null);
-    try {
-      await signInWithGoogle();
-    } catch (err) {
-      const raw = err instanceof Error ? err.message : 'Unable to sign in with Google.';
-      if (raw.includes('auth/unauthorized-domain')) {
-        setAuthError(
-          `This domain (${window.location.hostname}) is not authorized yet. Add it in Firebase Console → Authentication → Settings → Authorized domains.`
-        );
-      } else if (raw.includes('auth/popup-closed-by-user')) {
-        setAuthError('Sign-in popup was closed before completing. Please try again.');
-      } else {
-        setAuthError(raw);
-      }
-    } finally {
-      setSigningIn(false);
-    }
-  };
-
-  const handleRequestSignOut = () => {
-    setConfirmDialog({
-      title: 'Sign Out?',
-      message: 'Your travel orders remain safely stored in the database. Sign back in anytime with Google.',
-      confirmLabel: 'Sign Out',
-      cancelLabel: 'Stay Signed In',
-      tone: 'primary',
-      onConfirm: async () => {
-        setConfirmDialog(null);
-        await signOutUser();
-      },
-    });
-  };
 
   const navigateToRef = useRef<(target: NavView) => void>(() => undefined);
   const navigateTo = (target: NavView) => {
@@ -237,7 +183,6 @@ export default function App() {
     addAnother: boolean,
     autoNumber: boolean
   ) => {
-    if (!user) throw new Error('You are signed out. Please sign in again to save.');
     try {
       const created = await createTravelOrderDoc(user, input, { autoNumber });
       const numberChanged = autoNumber && created.toNumber !== input.toNumber;
@@ -329,7 +274,6 @@ export default function App() {
   };
 
   const handleEditSave = async (id: string, patch: Partial<TravelOrderInput>) => {
-    if (!user) throw new Error('You are signed out. Please sign in again to save.');
     const existing = orders.find((o) => o.id === id);
     if (!existing) {
       const err = new Error(
@@ -377,7 +321,6 @@ export default function App() {
       onConfirm: async () => {
         setConfirmDialog(null);
         try {
-          if (!user) return;
           await deleteTravelOrderDoc(user, order.id, order.toNumber);
           notify({
             mode: 'banner',
@@ -393,7 +336,6 @@ export default function App() {
   };
 
   const handleImportBulk = async (inputs: TravelOrderInput[], skippedCount: number) => {
-    if (!user) return;
     try {
       const result = await importTravelOrdersBulk(user, inputs);
       const importedCount = result.imported;
@@ -428,7 +370,6 @@ export default function App() {
   };
 
   const handleRequestLoadSample = () => {
-    if (!user) return;
     setConfirmDialog({
       title: 'Load Sample Travel Orders?',
       message: 'This adds 6 example travel orders to your database so you can test searching, follow-ups, calendar, and summaries.',
@@ -463,7 +404,6 @@ export default function App() {
   };
 
   const handleMigrateLegacyLocal = () => {
-    if (!user) return;
     const localRows = readLegacyLocalOrders();
     if (localRows.length === 0) {
       setLegacyLocalCount(0);
@@ -574,55 +514,6 @@ export default function App() {
     { id: 'summary', label: 'Monthly Summary', icon: BarChart3 },
   ];
 
-  // 1. Auth Loading Gate
-  if (!authReady) {
-    return (
-      <div className="min-h-screen bg-[#F3F5F8] flex items-center justify-center p-6">
-        <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl p-8 text-center space-y-3">
-          <div className="h-6 w-48 bg-slate-200 rounded mx-auto animate-pulse" />
-          <div className="h-4 w-64 bg-slate-100 rounded mx-auto animate-pulse" />
-        </div>
-      </div>
-    );
-  }
-
-  // 2. Staff Sign-In Gate (No public form)
-  if (!user) {
-    return (
-      <div className="min-h-screen bg-[#F3F5F8] flex items-center justify-center p-6">
-        <div className="w-full max-w-md bg-white border border-slate-200/90 rounded-2xl p-8 shadow-sm space-y-6">
-          <div className="space-y-2">
-            <h1 className="font-display text-2xl font-bold text-slate-800">
-              Travel Order Monitoring System
-            </h1>
-            <p className="text-[15px] text-slate-600 leading-relaxed">
-              Sign in with your office Google account to enter, track, and follow up on travel orders. All records sync automatically to the database.
-            </p>
-          </div>
-
-          {authError && (
-            <div
-              role="alert"
-              className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-sm text-rose-800 font-medium"
-            >
-              {authError}
-            </div>
-          )}
-
-          <button
-            type="button"
-            disabled={signingIn}
-            onClick={() => void handleSignIn()}
-            className="w-full min-h-[48px] px-5 py-3 rounded-xl bg-[#2B4C7E] hover:bg-[#223D66] text-white text-[15px] font-semibold inline-flex items-center justify-center gap-2.5 transition-colors disabled:opacity-60"
-          >
-            <LogIn className="w-4 h-4" />
-            {signingIn ? 'Signing in...' : 'Sign in with Google'}
-          </button>
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div className="min-h-screen bg-[#F3F5F8] text-slate-800 flex flex-col lg:flex-row">
       {/* Mobile Header */}
@@ -711,25 +602,6 @@ export default function App() {
             Import CSV
           </button>
 
-          <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2 px-1">
-            <div className="min-w-0">
-              <div className="text-xs font-semibold text-slate-700 truncate">
-                {user.displayName || 'Office Staff'}
-              </div>
-              <div className="text-[11px] text-slate-400 truncate" title={user.email ?? ''}>
-                {user.email}
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={handleRequestSignOut}
-              title="Sign Out"
-              aria-label="Sign out"
-              className="p-2 text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded-lg shrink-0"
-            >
-              <LogOut className="w-4 h-4" />
-            </button>
-          </div>
         </div>
       </aside>
 

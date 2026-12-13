@@ -1,3 +1,4 @@
+import { MAX_DESTINATIONS, countDestinations, joinDestinations } from './destinationList';
 import {
   Classification,
   CsvParsedRow,
@@ -374,7 +375,10 @@ export function parseGoogleSheetCsv(
     const rawTo = idxTo !== -1 ? (rowCells[idxTo] ?? '').trim() : '';
     const rawName = unguardCell(idxName !== -1 ? (rowCells[idxName] ?? '').trim() : '');
     const rawTravelDate = idxTravelDate !== -1 ? (rowCells[idxTravelDate] ?? '').trim() : '';
-    const rawDest = unguardCell(idxDest !== -1 ? (rowCells[idxDest] ?? '').trim() : '');
+    // Several places in one cell are separated by ";" ("Koronadal City; Lake Sebu").
+    const rawDest = joinDestinations([
+      unguardCell(idxDest !== -1 ? (rowCells[idxDest] ?? '').trim() : ''),
+    ]);
     const rawStatus = idxStatus !== -1 ? (rowCells[idxStatus] ?? '').trim() : '';
     const rawRemarks = unguardCell(idxRemarks !== -1 ? (rowCells[idxRemarks] ?? '').trim() : '');
 
@@ -442,6 +446,9 @@ export function parseGoogleSheetCsv(
     // 4. Name & Destination
     if (!rawName) errors.push('Missing NAME');
     if (!rawDest) errors.push('Missing DESTINATION');
+    else if (countDestinations(rawDest) > MAX_DESTINATIONS) {
+      errors.push(`More than ${MAX_DESTINATIONS} destinations in DESTINATION`);
+    }
 
     // 5. Classification
     let classification: Classification | undefined;

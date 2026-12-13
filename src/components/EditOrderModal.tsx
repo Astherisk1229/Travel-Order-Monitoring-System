@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Lock, Unlock, X } from 'lucide-react';
 import {
-  CLASSIFICATIONS,
   Classification,
   ORDER_STATUSES,
   OrderStatus,
@@ -14,6 +13,15 @@ import {
   searchTravellerOptions,
 } from '../utils/travellers';
 import { preloadBarangays, searchDestinations } from '../data/destinations';
+import { ClassificationTabs, classificationFromShortcut } from './ClassificationTabs';
+import { DestinationsInput } from './DestinationsInput';
+import {
+  MAX_DESTINATIONS,
+  collectKnownDestinations,
+  countDestinations,
+  joinDestinations,
+  splitDestinations,
+} from '../utils/destinationList';
 import { AutocompleteInput } from './AutocompleteInput';
 import { STATUS_STYLES } from './StatusBadge';
 
@@ -36,7 +44,7 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
   const [name, setName] = useState('');
   const [travelStartDate, setTravelStartDate] = useState('');
   const [travelEndDate, setTravelEndDate] = useState('');
-  const [destination, setDestination] = useState('');
+  const [destinations, setDestinations] = useState<string[]>(['']);
   const [classification, setClassification] = useState<Classification>(Classification.Regular);
   const [status, setStatus] = useState<OrderStatus>(OrderStatus.Pending);
   const [remarks, setRemarks] = useState('');
@@ -56,7 +64,8 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
     setName(order.name);
     setTravelStartDate(order.travelStartDate);
     setTravelEndDate(order.travelEndDate);
-    setDestination(order.destination);
+    const parts = splitDestinations(order.destination);
+    setDestinations(parts.length > 0 ? parts : ['']);
     setClassification(order.classification);
     setStatus(order.status);
     setRemarks(order.remarks);
@@ -90,9 +99,7 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
 
   const knownDestinations = useMemo(
     () =>
-      Array.from(new Set(existingOrders.map((o) => o.destination.trim()).filter(Boolean))).sort(
-        (a, b) => a.localeCompare(b)
-      ),
+      collectKnownDestinations(existingOrders),
     [existingOrders]
   );
 
@@ -137,8 +144,13 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
       setError('Travel end date must be on or after start date.');
       return;
     }
-    if (!destination.trim()) {
+    const destination = joinDestinations(destinations);
+    if (!destination) {
       setError('Destination is required.');
+      return;
+    }
+    if (countDestinations(destination) > MAX_DESTINATIONS) {
+      setError(`An order can have at most ${MAX_DESTINATIONS} destinations.`);
       return;
     }
 
@@ -150,7 +162,7 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
         name: name.trim(),
         travelStartDate,
         travelEndDate,
-        destination: destination.trim(),
+        destination,
         classification,
         status,
         remarks: remarks.trim(),
@@ -188,7 +200,17 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
           </button>
         </div>
 
-        <form onSubmit={(e) => void handleSubmit(e)} className="p-6 space-y-5">
+        <form
+          onSubmit={(e) => void handleSubmit(e)}
+          onKeyDown={(e) => {
+            const tab = classificationFromShortcut(e);
+            if (tab) {
+              e.preventDefault();
+              setClassification(tab);
+            }
+          }}
+          className="p-6 space-y-5"
+        >
           {error && (
             <div
               role="alert"
@@ -307,39 +329,24 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
             </div>
           </div>
 
-          <AutocompleteInput
-            id="edit-destination"
-            label="Destination"
-            value={destination}
-            onChange={setDestination}
+          <DestinationsInput
+            idPrefix="edit-destination"
+            values={destinations}
+            onChange={setDestinations}
             suggestions={knownDestinations}
             getOptions={getDestinationOptions}
             placeholder="Type barangay, municipality, city, or province..."
             required
           />
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label
-                htmlFor="edit-classification"
-                className="block text-[14px] font-semibold text-slate-700 mb-1.5"
-              >
-                Classification
-              </label>
-              <select
-                id="edit-classification"
-                value={classification}
-                onChange={(e) => setClassification(e.target.value as Classification)}
-                className={fieldCls}
-              >
-                {CLASSIFICATIONS.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-              </select>
-            </div>
+          <ClassificationTabs
+            labelId="edit-classification-label"
+            value={classification}
+            onChange={setClassification}
+            hint="Alt+1 / Alt+2 / Alt+3"
+          />
 
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label
                 htmlFor="edit-status"
