@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Lock, Plus, RotateCcw, Unlock } from 'lucide-react';
+import { Spinner, useDelayedFlag } from './Loading';
 import {
   CLASSIFICATIONS,
   Classification,
@@ -94,6 +95,9 @@ export const NewOrderForm: React.FC<NewOrderFormProps> = ({
 
   const [errors, setErrors] = useState<FormErrors>({});
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  // Which save button was pressed, so only that one shows "Saving…".
+  const [submitMode, setSubmitMode] = useState<'addAnother' | 'viewList'>('viewList');
+  const showSaving = useDelayedFlag(isSubmitting);
   const [barangaysLoaded, setBarangaysLoaded] = useState<boolean>(false);
 
   useEffect(() => {
@@ -209,6 +213,7 @@ export const NewOrderForm: React.FC<NewOrderFormProps> = ({
     if (isSubmitting) return;
     if (!validate()) return;
 
+    setSubmitMode(addAnother ? 'addAnother' : 'viewList');
     setIsSubmitting(true);
     try {
       await onSave(
@@ -556,19 +561,21 @@ export const NewOrderForm: React.FC<NewOrderFormProps> = ({
               <button
                 type="button"
                 disabled={isSubmitting}
+                aria-busy={isSubmitting && submitMode === 'addAnother'}
                 onClick={() => void submitForm(true)}
-                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 text-[14px] font-semibold text-[#2B4C7E] bg-[#EEF3FA] border border-[#D4E0F0] rounded-xl hover:bg-[#E2ECF8] transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 text-[14px] font-semibold text-[#2B4C7E] bg-[#EEF3FA] border border-[#D4E0F0] rounded-xl hover:bg-[#E2ECF8] transition-colors whitespace-nowrap shrink-0 disabled:opacity-80 disabled:cursor-wait"
               >
-                <Plus className="w-4 h-4" />
-                Save &amp; Add Another
+                {showSaving && submitMode === 'addAnother' ? <Spinner /> : <Plus className="w-4 h-4" />}
+                {showSaving && submitMode === 'addAnother' ? 'Saving…' : <>Save &amp; Add Another</>}
               </button>
               <button
                 type="submit"
                 disabled={isSubmitting}
-                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 text-[14px] font-semibold text-white bg-[#2B4C7E] rounded-xl hover:bg-[#223D66] transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+                aria-busy={isSubmitting && submitMode === 'viewList'}
+                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 text-[14px] font-semibold text-white bg-[#2B4C7E] rounded-xl hover:bg-[#223D66] transition-colors whitespace-nowrap shrink-0 disabled:opacity-80 disabled:cursor-wait"
               >
-                <Check className="w-4 h-4" />
-                Save &amp; View List
+                {showSaving && submitMode === 'viewList' ? <Spinner /> : <Check className="w-4 h-4" />}
+                {showSaving && submitMode === 'viewList' ? 'Saving…' : <>Save &amp; View List</>}
               </button>
             </div>
           </div>

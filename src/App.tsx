@@ -33,6 +33,7 @@ import {
   updateTravelOrderFullDoc,
   updateTravelOrderStatusDoc,
 } from './services/firestoreRepository';
+import type { ImportProgress } from './services/firestoreRepository';
 import {
   applyQueue,
   findQueued,
@@ -54,6 +55,7 @@ import { TimelineView } from './components/TimelineView';
 import { SummaryView } from './components/SummaryView';
 import { EditOrderModal } from './components/EditOrderModal';
 import { CsvImportModal } from './components/CsvImportModal';
+import { PageSkeleton } from './components/Loading';
 import {
   ConfirmDialog,
   ConfirmDialogState,
@@ -266,7 +268,6 @@ export default function App() {
         cancelLabel: 'Stay on Form',
         tone: 'warning',
         onConfirm: () => {
-          setConfirmDialog(null);
           setIsNewFormDirty(false);
           setActiveView(target);
         },
@@ -360,19 +361,35 @@ export default function App() {
     }
   };
 
+  // Orders whose status change is being saved, to show a spinner on that row.
+  const [savingStatusIds, setSavingStatusIds] = useState<ReadonlySet<string>>(() => new Set());
+  const trackStatusSave = async <T,>(id: string, work: () => Promise<T>): Promise<T> => {
+    setSavingStatusIds((prev) => new Set(prev).add(id));
+    try {
+      return await work();
+    } finally {
+      setSavingStatusIds((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+    }
+  };
+
   const applyStatusUpdate = async (
     id: string,
     nextStatus: OrderStatus,
     previousStatus: OrderStatus,
     toNumber: string
   ) => {
-    const setStatus = (status: OrderStatus) => {
-      const current = ordersRef.current.find((o) => o.id === id);
-      if (!current) throw new Error('This travel order was deleted by someone else.');
-      return writeOrQueue(current, { ...inputOf(current), status }, () =>
-        updateTravelOrderStatusDoc(id, status)
-      );
-    };
+    const setStatus = (status: OrderStatus) =>
+      trackStatusSave(id, () => {
+        const current = ordersRef.current.find((o) => o.id === id);
+        if (!current) throw new Error('This travel order was deleted by someone else.');
+        return writeOrQueue(current, { ...inputOf(current), status }, () =>
+          updateTravelOrderStatusDoc(id, status)
+        );
+      });
     try {
       const result = await setStatus(nextStatus);
       notify({
@@ -405,7 +422,6 @@ export default function App() {
         cancelLabel: 'Keep Current Status',
         tone: 'warning',
         onConfirm: async () => {
-          setConfirmDialog(null);
           await applyStatusUpdate(id, nextStatus, target.status, target.toNumber);
         },
       });
@@ -463,7 +479,6 @@ export default function App() {
       cancelLabel: 'Keep Order',
       tone: 'danger',
       onConfirm: async () => {
-        setConfirmDialog(null);
         try {
           const result = await writeOrQueue(order, null, () =>
             deleteTravelOrderDoc(user, order.id)
@@ -483,14 +498,18 @@ export default function App() {
     });
   };
 
-  const handleImportBulk = async (inputs: TravelOrderInput[], skippedCount: number) => {
+  const handleImportBulk = async (
+    inputs: TravelOrderInput[],
+    skippedCount: number,
+    onProgress: (progress: ImportProgress) => void
+  ) => {
     if (!navigator.onLine) {
       const err = new Error('CSV import needs an internet connection, because every TO # is checked against the database. Try again when you are back online.');
       showActionError(err, err.message);
       throw err;
     }
     try {
-      const result = await importTravelOrdersBulk(user, inputs);
+      const result = await importTravelOrdersBulk(user, inputs, onProgress);
       const importedCount = result.imported;
       const takenNote =
         result.skippedTaken.length > 0
@@ -530,7 +549,6 @@ export default function App() {
       cancelLabel: 'Cancel',
       tone: 'primary',
       onConfirm: async () => {
-        setConfirmDialog(null);
         if (!navigator.onLine) {
           showActionError(new Error('Loading sample orders needs an internet connection.'), '');
           return;
@@ -598,7 +616,6 @@ export default function App() {
       cancelLabel: 'Not Now',
       tone: 'primary',
       onConfirm: async () => {
-        setConfirmDialog(null);
         if (validRows.length === 0 && newRows.length > 0) return;
         try {
           let moved = 0;
@@ -644,7 +661,6 @@ export default function App() {
       cancelLabel: 'Keep Them',
       tone: 'danger',
       onConfirm: () => {
-        setConfirmDialog(null);
         clearLegacyLocalOrders();
         setLegacyLocalCount(0);
       },
@@ -830,10 +846,7 @@ export default function App() {
           )}
 
           {loading ? (
-            <div className="max-w-3xl mx-auto space-y-4">
-              <div className="h-12 bg-slate-200/70 rounded-xl animate-pulse" />
-              <div className="h-64 bg-slate-200/70 rounded-2xl animate-pulse" />
-            </div>
+            <PageSkeleton view={activeView} />
           ) : (
             <>
               {activeView === 'new' && (
@@ -847,6 +860,7 @@ export default function App() {
                 <OrdersTableView
                   orders={orders}
                   onStatusChange={handleStatusChange}
+                  savingStatusIds={savingStatusIds}
                   onEdit={setEditingOrder}
                   onDelete={handleRequestDelete}
                   onNavigateNew={() => navigateTo('new')}
@@ -866,6 +880,7 @@ export default function App() {
                 <OpenOrdersView
                   orders={orders}
                   onStatusChange={handleStatusChange}
+                  savingStatusIds={savingStatusIds}
                   onEdit={setEditingOrder}
                 />
               )}

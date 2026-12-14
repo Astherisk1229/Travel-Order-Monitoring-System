@@ -15,12 +15,15 @@ import { splitDestinations } from '../utils/destinationList';
 interface OpenOrdersViewProps {
   orders: TravelOrder[];
   onStatusChange: (id: string, status: OrderStatus) => Promise<void>;
+  /** Orders whose status change is being saved. */
+  savingStatusIds?: ReadonlySet<string>;
   onEdit: (order: TravelOrder) => void;
 }
 
 export const OpenOrdersView: React.FC<OpenOrdersViewProps> = ({
   orders,
   onStatusChange,
+  savingStatusIds,
   onEdit,
 }) => {
   const [onlyEnded, setOnlyEnded] = useState(false);
@@ -181,6 +184,7 @@ export const OpenOrdersView: React.FC<OpenOrdersViewProps> = ({
                         <InlineStatusSelect
                           status={order.status}
                           ariaLabel={`Update status for ${order.toNumber}`}
+                          busy={savingStatusIds?.has(order.id)}
                           onChange={(next) => void onStatusChange(order.id, next)}
                         />
                       </td>

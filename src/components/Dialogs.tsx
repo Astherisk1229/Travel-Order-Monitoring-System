@@ -1,4 +1,5 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
+import { Spinner, useDelayedFlag } from './Loading';
 import { AlertTriangle, CheckCircle2, Info, X } from 'lucide-react';
 
 export interface ConfirmDialogState {
@@ -8,6 +9,7 @@ export interface ConfirmDialogState {
   confirmLabel: string;
   cancelLabel?: string;
   tone?: 'danger' | 'warning' | 'primary';
+  /** Runs while the dialog stays open with a busy button; the dialog closes when it finishes. */
   onConfirm: () => void | Promise<void>;
 }
 
@@ -17,14 +19,33 @@ interface ConfirmDialogProps {
 }
 
 export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({ dialog, onClose }) => {
+  const [busy, setBusy] = useState(false);
+  const showBusy = useDelayedFlag(busy);
+
+  // A new dialog starts idle.
+  useEffect(() => {
+    setBusy(false);
+  }, [dialog]);
+
   useEffect(() => {
     if (!dialog) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape' && !busy) onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [dialog, onClose]);
+  }, [dialog, onClose, busy]);
+
+  const handleConfirm = async () => {
+    if (!dialog || busy) return;
+    setBusy(true);
+    try {
+      await dialog.onConfirm();
+    } finally {
+      setBusy(false);
+      onClose();
+    }
+  };
 
   if (!dialog) return null;
 
@@ -66,8 +87,9 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({ dialog, onClose })
           <button
             type="button"
             onClick={onClose}
+            disabled={busy}
             aria-label="Close confirmation dialog"
-            className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg"
+            className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg disabled:opacity-40"
           >
             <X className="w-5 h-5" />
           </button>
@@ -87,15 +109,19 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({ dialog, onClose })
             type="button"
             autoFocus
             onClick={onClose}
-            className="min-h-[42px] px-4 py-2 text-[14px] font-semibold text-slate-700 bg-white border border-slate-300 rounded-xl hover:bg-slate-50 transition-colors"
+            disabled={busy}
+            className="min-h-[42px] px-4 py-2 text-[14px] font-semibold text-slate-700 bg-white border border-slate-300 rounded-xl hover:bg-slate-50 transition-colors disabled:opacity-50"
           >
             {dialog.cancelLabel ?? 'Cancel'}
           </button>
           <button
             type="button"
-            onClick={() => void dialog.onConfirm()}
-            className={`min-h-[42px] px-5 py-2 text-[14px] font-semibold rounded-xl transition-colors ${confirmBtnClass}`}
+            onClick={() => void handleConfirm()}
+            disabled={busy}
+            aria-busy={busy}
+            className={`inline-flex items-center justify-center gap-2 min-h-[42px] px-5 py-2 text-[14px] font-semibold rounded-xl transition-colors disabled:opacity-80 disabled:cursor-wait ${confirmBtnClass}`}
           >
+            {showBusy && <Spinner />}
             {dialog.confirmLabel}
           </button>
         </div>

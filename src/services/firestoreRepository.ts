@@ -494,17 +494,22 @@ export function isOfflineError(error: unknown): boolean {
 }
 
 /** Returns which of the given TO numbers are already reserved in the database. */
-export async function findTakenToNumbers(toNumbers: string[]): Promise<string[]> {
+export async function findTakenToNumbers(
+  toNumbers: string[],
+  onProgress?: (done: number, total: number) => void
+): Promise<string[]> {
   const unique = Array.from(new Set(toNumbers.map((n) => n.trim())));
   const taken: string[] = [];
   const CONCURRENCY = 25;
   try {
+    onProgress?.(0, unique.length);
     for (let i = 0; i < unique.length; i += CONCURRENCY) {
       const slice = unique.slice(i, i + CONCURRENCY);
       const snaps = await Promise.all(slice.map((n) => getDoc(lockRef(n))));
       snaps.forEach((snap, idx) => {
         if (snap.exists()) taken.push(slice[idx]);
       });
+      onProgress?.(Math.min(i + CONCURRENCY, unique.length), unique.length);
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, LOCKS_PATH);
@@ -529,9 +534,17 @@ export class PartialImportError extends Error {
   }
 }
 
+/** Where a bulk import is: checking TO numbers, then saving, then finishing up. */
+export interface ImportProgress {
+  stage: 'checking' | 'saving' | 'finishing';
+  done: number;
+  total: number;
+}
+
 export async function importTravelOrdersBulk(
   user: Actor,
-  inputs: TravelOrderInput[]
+  inputs: TravelOrderInput[],
+  onProgress?: (progress: ImportProgress) => void
 ): Promise<BulkImportResult> {
   // 1. Validate every row before writing anything.
   const allRows = inputs.map(sanitizeAndValidateInput);
@@ -547,7 +560,9 @@ export async function importTravelOrdersBulk(
 
   // 3. Numbers already used anywhere in the database (including other users'
   //    orders not loaded yet) are skipped and reported.
-  const taken = await findTakenToNumbers(allRows.map((i) => i.toNumber));
+  const taken = await findTakenToNumbers(allRows.map((i) => i.toNumber), (done, total) =>
+    onProgress?.({ stage: 'checking', done, total })
+  );
   const takenSet = new Set(taken);
   const sanitized = allRows.filter((i) => !takenSet.has(i.toNumber));
 
@@ -561,6 +576,7 @@ export async function importTravelOrdersBulk(
   // 5. Write. Each order is two writes (order + TO # lock).
   const ROWS_PER_BATCH = Math.floor(BATCH_WRITE_LIMIT / 2);
   let totalImported = 0;
+  onProgress?.({ stage: 'saving', done: 0, total: sanitized.length });
   for (let i = 0; i < sanitized.length; i += ROWS_PER_BATCH) {
     const chunk = sanitized.slice(i, i + ROWS_PER_BATCH);
     const batch = writeBatch(db);
@@ -577,6 +593,7 @@ export async function importTravelOrdersBulk(
     try {
       await batch.commit();
       totalImported += chunk.length;
+      onProgress?.({ stage: 'saving', done: totalImported, total: sanitized.length });
     } catch (error) {
       if (totalImported > 0) throw new PartialImportError(totalImported, sanitized.length, error);
       handleFirestoreError(error, OperationType.WRITE, COLLECTION_PATH);
@@ -584,6 +601,7 @@ export async function importTravelOrdersBulk(
   }
 
   // Counters are best-effort: auto-numbering also probes the locks.
+  onProgress?.({ stage: 'finishing', done: totalImported, total: sanitized.length });
   for (const [yy, seq] of maxPerYear) {
     try {
       await runTransaction(db, async (tx) => {
