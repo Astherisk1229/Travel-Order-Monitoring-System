@@ -22,6 +22,7 @@ import {
 import { formatMonthLabel, formatShortDate, formatTravelRange } from '../utils/dates';
 import { exportOrdersToCsv } from '../utils/csv';
 import { InlineStatusSelect } from './StatusBadge';
+import { SyncChip } from './SyncPanel';
 import { splitDestinations } from '../utils/destinationList';
 
 interface OrdersTableViewProps {
@@ -393,6 +394,7 @@ export const OrdersTableView: React.FC<OrdersTableViewProps> = ({
                       <div className="font-mono tabular-nums font-semibold text-slate-800">
                         {order.toNumber}
                       </div>
+                      <SyncChip state={order.syncState} />
                       <div className="text-xs text-slate-400 tabular-nums mt-0.5">
                         Entered {formatShortDate(order.entryDate)}
                       </div>

@@ -20,10 +20,12 @@ import { buildSampleTravelOrders } from './services/storage';
 import {
   SHARED_ACTOR,
   clearLegacyLocalOrders,
+  createDocId,
   createTravelOrderDoc,
   deleteTravelOrderDoc,
   getTravelOrderInputProblem,
   importTravelOrdersBulk,
+  isOfflineError,
   replaceLegacyLocalOrders,
   readLegacyLocalOrders,
   subscribeTravelOrders,
@@ -31,6 +33,19 @@ import {
   updateTravelOrderFullDoc,
   updateTravelOrderStatusDoc,
 } from './services/firestoreRepository';
+import {
+  applyQueue,
+  findQueued,
+  getQueuedChanges,
+  inputOf,
+  queueCreate,
+  queueDelete,
+  queueUpdate,
+  subscribeQueue,
+  QueuedChange,
+} from './services/offlineQueue';
+import { syncQueuedChanges } from './services/offlineSync';
+import { SyncPanel, SyncStatusPill } from './components/SyncPanel';
 import { formatTravelRange, getTodayISO, isTravelEnded } from './utils/dates';
 import { NewOrderForm } from './components/NewOrderForm';
 import { OrdersTableView } from './components/OrdersTableView';
@@ -73,7 +88,27 @@ export default function App() {
   // No sign-in: everyone who opens the app works on the same shared records.
   const user = SHARED_ACTOR;
 
-  const [orders, setOrders] = useState<TravelOrder[]>([]);
+  const [serverOrders, setOrders] = useState<TravelOrder[]>([]);
+  // Changes saved on this device that are not in the database yet.
+  const [queued, setQueued] = useState<QueuedChange[]>(() => getQueuedChanges());
+  useEffect(() => subscribeQueue(setQueued), []);
+  const [online, setOnline] = useState(() => navigator.onLine);
+  useEffect(() => {
+    const up = () => setOnline(true);
+    const down = () => setOnline(false);
+    window.addEventListener('online', up);
+    window.addEventListener('offline', down);
+    return () => {
+      window.removeEventListener('online', up);
+      window.removeEventListener('offline', down);
+    };
+  }, []);
+  const [syncPanelOpen, setSyncPanelOpen] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  // What every view shows: database orders with this device's waiting changes applied.
+  const orders = useMemo(() => applyQueue(serverOrders, queued), [serverOrders, queued]);
+  const ordersRef = useRef(orders);
+  ordersRef.current = orders;
   const [loading, setLoading] = useState(true);
   const [dbError, setDbError] = useState<string | null>(null);
   const [legacyLocalCount, setLegacyLocalCount] = useState<number>(0);
@@ -134,6 +169,82 @@ export default function App() {
     return unsubscribe;
   }, [user]);
 
+  // Send waiting changes whenever the connection is back (and keep retrying).
+  const pendingCount = queued.filter((c) => c.state === 'pending').length;
+  const attentionCount = queued.length - pendingCount;
+  useEffect(() => {
+    if (!online || pendingCount === 0) return;
+    let cancelled = false;
+    const doSync = async () => {
+      setSyncing(true);
+      try {
+        const report = await syncQueuedChanges(user);
+        if (cancelled) return;
+        if (report.renumbered.length > 0) {
+          notify({
+            mode: 'modal',
+            tone: 'warning',
+            title: 'TO Numbers Changed While Syncing',
+            message: `Orders saved offline were given the next free TO # because the suggested one was already used: ${report.renumbered
+              .map((r) => `${r.name}: ${r.from} → ${r.to}`)
+              .join('; ')}.`,
+          });
+        } else if (report.needsAttention > 0) {
+          notify({
+            mode: 'banner',
+            tone: 'warning',
+            title: `${report.needsAttention} offline ${report.needsAttention === 1 ? 'change needs' : 'changes need'} your review`,
+            message: 'Someone else changed the same order, or the TO # is already used.',
+            actionLabel: 'Review',
+            onAction: () => setSyncPanelOpen(true),
+          });
+        } else if (report.synced > 0) {
+          notify({
+            mode: 'banner',
+            tone: 'success',
+            title: 'Back online',
+            message: `${report.synced} ${report.synced === 1 ? 'change' : 'changes'} saved offline ${report.synced === 1 ? 'is' : 'are'} now in the database.`,
+          });
+        }
+      } finally {
+        if (!cancelled) setSyncing(false);
+      }
+    };
+    void doSync();
+    const timer = window.setInterval(doSync, 20000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [online, pendingCount, user, notify]);
+
+  /**
+   * Saves a change to an existing order, or keeps it on this device when
+   * offline (or when the order already has a change waiting, so changes
+   * reach the database in the order they were made).
+   */
+  const writeOrQueue = async (
+    current: TravelOrder,
+    next: TravelOrderInput | null,
+    send: () => Promise<void>
+  ): Promise<'saved' | 'queued'> => {
+    const queueIt = () => (next ? queueUpdate(current, next) : queueDelete(current));
+    if (!navigator.onLine || findQueued(current.id)) {
+      queueIt();
+      return 'queued';
+    }
+    try {
+      await send();
+      return 'saved';
+    } catch (err) {
+      if (!isOfflineError(err)) throw err;
+      queueIt();
+      return 'queued';
+    }
+  };
+
+  const OFFLINE_NOTE = 'Saved on this device. It will be sent to the database when you are back online.';
+
   const todayIso = getTodayISO();
 
   const openStats = useMemo(() => {
@@ -184,7 +295,31 @@ export default function App() {
     autoNumber: boolean
   ) => {
     try {
-      const created = await createTravelOrderDoc(user, input, { autoNumber });
+      let created: TravelOrder | null = null;
+      if (navigator.onLine) {
+        try {
+          created = await createTravelOrderDoc(user, input, { autoNumber });
+        } catch (err) {
+          if (!isOfflineError(err)) throw err;
+        }
+      }
+      if (!created) {
+        // Offline: keep it on this device. The TO # is checked (and, when it
+        // was auto-suggested, re-issued) once the connection is back.
+        const id = createDocId();
+        queueCreate(id, input, autoNumber);
+        setIsNewFormDirty(false);
+        const msg = `${input.name} saved on this device. TO # ${input.toNumber} is provisional: it is confirmed when you are back online${
+          autoNumber ? ', and changes to the next free number if someone else used it' : ''
+        }.`;
+        if (addAnother) {
+          notify({ mode: 'banner', tone: 'info', title: 'Saved offline', message: `${msg} Ready for next order.` });
+        } else {
+          setActiveView('list');
+          notify({ mode: 'modal', tone: 'info', title: 'Saved Offline', message: msg, actionLabel: 'Add Another TO', onAction: () => setActiveView('new') });
+        }
+        return;
+      }
       const numberChanged = autoNumber && created.toNumber !== input.toNumber;
       setIsNewFormDirty(false);
 
@@ -231,16 +366,23 @@ export default function App() {
     previousStatus: OrderStatus,
     toNumber: string
   ) => {
+    const setStatus = (status: OrderStatus) => {
+      const current = ordersRef.current.find((o) => o.id === id);
+      if (!current) throw new Error('This travel order was deleted by someone else.');
+      return writeOrQueue(current, { ...inputOf(current), status }, () =>
+        updateTravelOrderStatusDoc(id, status)
+      );
+    };
     try {
-      await updateTravelOrderStatusDoc(id, nextStatus);
+      const result = await setStatus(nextStatus);
       notify({
         mode: 'banner',
-        tone: 'success',
+        tone: result === 'queued' ? 'info' : 'success',
         title: `TO # ${toNumber} updated`,
-        message: `Status changed from ${previousStatus} to ${nextStatus}.`,
+        message: `Status changed from ${previousStatus} to ${nextStatus}.${result === 'queued' ? ` ${OFFLINE_NOTE}` : ''}`,
         actionLabel: 'Undo',
         onAction: () => {
-          void updateTravelOrderStatusDoc(id, previousStatus).catch((err) =>
+          void setStatus(previousStatus).catch((err) =>
             showActionError(err, 'Failed to undo status change.')
           );
         },
@@ -294,12 +436,14 @@ export default function App() {
       remarks: patch.remarks ?? existing.remarks,
     };
     try {
-      await updateTravelOrderFullDoc(user, id, merged, existing.toNumber);
+      const result = await writeOrQueue(existing, merged, () =>
+        updateTravelOrderFullDoc(user, id, merged)
+      );
       notify({
         mode: 'banner',
-        tone: 'success',
-        title: 'Changes Saved',
-        message: `Updated travel order ${merged.toNumber} for ${merged.name}.`,
+        tone: result === 'queued' ? 'info' : 'success',
+        title: result === 'queued' ? 'Changes Saved Offline' : 'Changes Saved',
+        message: `Updated travel order ${merged.toNumber} for ${merged.name}.${result === 'queued' ? ` ${OFFLINE_NOTE}` : ''}`,
       });
     } catch (err) {
       showActionError(err, 'Failed to update travel order.');
@@ -321,12 +465,16 @@ export default function App() {
       onConfirm: async () => {
         setConfirmDialog(null);
         try {
-          await deleteTravelOrderDoc(user, order.id, order.toNumber);
+          const result = await writeOrQueue(order, null, () =>
+            deleteTravelOrderDoc(user, order.id)
+          );
           notify({
             mode: 'banner',
             tone: 'info',
             title: 'Travel Order Deleted',
-            message: `Removed TO # ${order.toNumber} (${order.name}).`,
+            message: `Removed TO # ${order.toNumber} (${order.name}).${
+              result === 'queued' && order.syncState === undefined ? ` ${OFFLINE_NOTE}` : ''
+            }`,
           });
         } catch (err) {
           showActionError(err, 'Failed to delete travel order.');
@@ -336,6 +484,11 @@ export default function App() {
   };
 
   const handleImportBulk = async (inputs: TravelOrderInput[], skippedCount: number) => {
+    if (!navigator.onLine) {
+      const err = new Error('CSV import needs an internet connection, because every TO # is checked against the database. Try again when you are back online.');
+      showActionError(err, err.message);
+      throw err;
+    }
     try {
       const result = await importTravelOrdersBulk(user, inputs);
       const importedCount = result.imported;
@@ -378,6 +531,10 @@ export default function App() {
       tone: 'primary',
       onConfirm: async () => {
         setConfirmDialog(null);
+        if (!navigator.onLine) {
+          showActionError(new Error('Loading sample orders needs an internet connection.'), '');
+          return;
+        }
         try {
           const sampleInputs = buildSampleTravelOrders();
           const { imported: count, skippedTaken } = await importTravelOrdersBulk(user, sampleInputs);
@@ -613,7 +770,14 @@ export default function App() {
             <p className="text-sm text-slate-500 mt-0.5">{VIEW_META[activeView].subtitle}</p>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-3 shrink-0 flex-wrap">
+            <SyncStatusPill
+              online={online}
+              pending={pendingCount}
+              attention={attentionCount}
+              syncing={syncing}
+              onOpen={() => setSyncPanelOpen(true)}
+            />
             {activeView !== 'new' && (
               <button
                 type="button"
@@ -727,6 +891,20 @@ export default function App() {
         existingOrders={orders}
         onClose={() => setImportModalOpen(false)}
         onImport={handleImportBulk}
+      />
+
+      <SyncPanel
+        isOpen={syncPanelOpen}
+        changes={queued}
+        online={online}
+        onClose={() => setSyncPanelOpen(false)}
+        onEdit={(orderId) => {
+          const target = orders.find((o) => o.id === orderId);
+          if (target) {
+            setSyncPanelOpen(false);
+            setEditingOrder(target);
+          }
+        }}
       />
 
       <ConfirmDialog dialog={confirmDialog} onClose={() => setConfirmDialog(null)} />
