@@ -18,6 +18,8 @@ interface AutocompleteInputProps {
   error?: string;
   inputRef?: React.RefObject<HTMLInputElement | null>;
   autoFocus?: boolean;
+  /** Shorter box on desktop (lg and up); phones keep the 44px+ tap size. */
+  compact?: boolean;
 }
 
 export const AutocompleteInput: React.FC<AutocompleteInputProps> = ({
@@ -33,6 +35,7 @@ export const AutocompleteInput: React.FC<AutocompleteInputProps> = ({
   error,
   inputRef,
   autoFocus,
+  compact = false,
 }) => {
   const generatedId = useId();
   const inputId = id ?? generatedId;
@@ -159,7 +162,7 @@ export const AutocompleteInput: React.FC<AutocompleteInputProps> = ({
     <div ref={wrapperRef} className="relative">
       <label
         htmlFor={inputId}
-        className="block text-[14px] font-semibold text-slate-700 mb-1.5"
+        className={`block text-[14px] font-semibold text-slate-700 mb-1.5 ${compact ? 'lg:mb-1' : ''}`}
       >
         {label}
         {required && <span className="text-rose-600 ml-1" aria-hidden="true">*</span>}
@@ -202,7 +205,7 @@ export const AutocompleteInput: React.FC<AutocompleteInputProps> = ({
           setIsOpen(false);
           setHighlightedIndex(-1);
         }}
-        className={`w-full min-h-[46px] px-4 py-2.5 text-[15px] bg-[#FAFBFD] focus:bg-white border rounded-xl text-slate-800 placeholder:text-slate-400 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2B4C7E]/30 ${
+        className={`w-full px-4 text-[15px] bg-[#FAFBFD] ${compact ? 'min-h-[44px] py-2.5 lg:min-h-[40px] lg:py-2' : 'min-h-[46px] py-2.5'} focus:bg-white border rounded-xl text-slate-800 placeholder:text-slate-400 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2B4C7E]/30 ${
           error
             ? 'border-rose-400 focus-visible:border-rose-500 focus-visible:ring-rose-500/30'
             : 'border-slate-200 hover:border-slate-300 focus-visible:border-[#2B4C7E]'
