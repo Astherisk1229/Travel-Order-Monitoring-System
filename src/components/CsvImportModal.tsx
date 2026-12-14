@@ -9,12 +9,18 @@ import {
 } from '../types/travelOrder';
 import { parseGoogleSheetCsv } from '../utils/csv';
 import { formatTravelRange } from '../utils/dates';
+import type { ImportProgress } from '../services/firestoreRepository';
+import { Spinner } from './Loading';
 
 interface CsvImportModalProps {
   isOpen: boolean;
   existingOrders: TravelOrder[];
   onClose: () => void;
-  onImport: (rows: TravelOrderInput[], skippedCount: number) => Promise<void>;
+  onImport: (
+    rows: TravelOrderInput[],
+    skippedCount: number,
+    onProgress: (progress: ImportProgress) => void
+  ) => Promise<void>;
 }
 
 const SAMPLE_SHEET_CSV = `DATE,TO #,NAME,DATE OF TRAVEL,DESTINATION,REGULAR,SPLIT,VISTA,STATUS,REMARKS
@@ -34,8 +40,12 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
   const [fileName, setFileName] = useState('');
   const [fileNote, setFileNote] = useState('');
   const [importing, setImporting] = useState(false);
+  const [progress, setProgress] = useState<ImportProgress | null>(null);
+  // True from choosing a file until it has been read and checked.
+  const [readingFile, setReadingFile] = useState(false);
 
   const resetState = () => {
+    setReadingFile(false);
     setCsvText('');
     setFileName('');
     setFileNote('');
@@ -56,6 +66,17 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   });
+
+  // Closing or reloading the tab mid-import would stop it part way.
+  useEffect(() => {
+    if (!importing) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [importing]);
 
   const parseResult = useMemo(() => {
     if (!csvText.trim()) return null;
@@ -88,7 +109,20 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
     if (!file) return;
     setFileName(file.name);
     setFileNote('');
+    setReadingFile(true);
+    // Let "Reading file…" paint before the (synchronous) check of every row runs.
+    const showText = (text: string, note?: string) => {
+      window.setTimeout(() => {
+        setCsvText(text);
+        if (note) setFileNote(note);
+        setReadingFile(false);
+      }, 0);
+    };
     const reader = new FileReader();
+    reader.onerror = () => {
+      setReadingFile(false);
+      setFileNote('This file could not be read. Try choosing it again.');
+    };
     reader.onload = () => {
       const text = String(reader.result ?? '');
       if (text.includes('\uFFFD')) {
@@ -96,16 +130,16 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
         // read it again as Windows-1252 so names like "Peña" survive.
         const fallback = new FileReader();
         fallback.onload = () => {
-          setCsvText(String(fallback.result ?? ''));
-          setFileNote('This file was not saved as UTF-8, so it was read using the Windows character set. Check that names with ñ or accents look right below.');
+          showText(
+            String(fallback.result ?? ''),
+            'This file was not saved as UTF-8, so it was read using the Windows character set. Check that names with ñ or accents look right below.'
+          );
         };
+        fallback.onerror = reader.onerror;
         fallback.readAsText(file, 'windows-1252');
         return;
       }
-      if (!text.trim()) {
-        setFileNote('This file is empty.');
-      }
-      setCsvText(text);
+      showText(text, text.trim() ? undefined : 'This file is empty.');
     };
     reader.readAsText(file, 'utf-8');
     // Allow choosing the same file again later.
@@ -115,6 +149,7 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
   const handleConfirmImport = async () => {
     if (validRows.length === 0 || importing || hasFileErrors) return;
     setImporting(true);
+    setProgress(null);
     try {
       const inputs: TravelOrderInput[] = validRows.map((r) => ({
         toNumber: r.parsed.toNumber!,
@@ -127,13 +162,14 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
         status: (r.parsed.status ?? OrderStatus.Pending) as OrderStatus,
         remarks: r.parsed.remarks ?? '',
       }));
-      await onImport(inputs, flaggedRows.length);
+      await onImport(inputs, flaggedRows.length, setProgress);
       resetState();
       onClose();
     } catch {
       // The error was already shown; keep the preview so the user can retry.
     } finally {
       setImporting(false);
+      setProgress(null);
     }
   };
 
@@ -155,8 +191,9 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
           <button
             type="button"
             onClick={handleClose}
+            disabled={importing}
             aria-label="Close import dialog"
-            className="p-2 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg"
+            className="p-2 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg disabled:opacity-40"
           >
             <X className="w-5 h-5" />
           </button>
@@ -218,6 +255,13 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
               className="w-full p-3.5 text-sm font-mono bg-[#FAFBFD] focus:bg-white border border-slate-200 rounded-xl text-slate-800 placeholder:text-slate-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2B4C7E]/30"
             />
           </div>
+
+          {readingFile && (
+            <div role="status" className="p-3.5 rounded-xl bg-[#EEF3FA] border border-[#D4E0F0] text-sm text-[#2B4C7E] font-semibold flex items-center gap-2">
+              <Spinner />
+              Reading {fileName || 'file'} and checking every row…
+            </div>
+          )}
 
           {fileNote && (
             <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-sm text-amber-900 font-medium">
@@ -350,24 +394,81 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
           )}
         </div>
 
+        {importing && <ImportProgressBar progress={progress} />}
+
         <div className="px-6 py-4 bg-[#F8F9FB] border-t border-slate-200 flex items-center justify-end gap-3 shrink-0">
           <button
             type="button"
             onClick={handleClose}
-            className="min-h-[40px] px-4 py-2 text-sm font-semibold text-slate-700 bg-white border border-slate-300 rounded-xl hover:bg-slate-50"
+            disabled={importing}
+            className="min-h-[40px] px-4 py-2 text-sm font-semibold text-slate-700 bg-white border border-slate-300 rounded-xl hover:bg-slate-50 disabled:opacity-50"
           >
             Cancel Import
           </button>
           <button
             type="button"
-            disabled={validRows.length === 0 || importing || hasFileErrors}
+            disabled={validRows.length === 0 || importing || hasFileErrors || readingFile}
+            aria-busy={importing}
             onClick={() => void handleConfirmImport()}
-            className="min-h-[40px] px-5 py-2 text-sm font-semibold text-white bg-[#2B4C7E] rounded-xl hover:bg-[#223D66] disabled:opacity-50"
+            className="inline-flex items-center justify-center gap-2 min-h-[40px] px-5 py-2 text-sm font-semibold text-white bg-[#2B4C7E] rounded-xl hover:bg-[#223D66] disabled:opacity-50"
           >
-            Confirm &amp; Import {validRows.length} {validRows.length === 1 ? 'Order' : 'Orders'}
+            {importing && <Spinner />}
+            {importing
+              ? 'Importing…'
+              : `Confirm & Import ${validRows.length} ${validRows.length === 1 ? 'Order' : 'Orders'}`}
           </button>
         </div>
       </div>
+    </div>
+  );
+};
+
+const STAGE_LABEL: Record<ImportProgress['stage'], string> = {
+  checking: 'Checking TO numbers against the database',
+  saving: 'Saving orders',
+  finishing: 'Finishing up',
+};
+
+/** Progress of a running import, shown above the dialog's buttons. */
+const ImportProgressBar: React.FC<{ progress: ImportProgress | null }> = ({ progress }) => {
+  const stage = progress?.stage ?? 'checking';
+  const done = progress?.done ?? 0;
+  const total = progress?.total ?? 0;
+  const pct = stage === 'finishing' ? 100 : total > 0 ? Math.round((done / total) * 100) : 0;
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="px-6 py-3.5 border-t border-slate-200 bg-white space-y-2 shrink-0"
+    >
+      <div className="flex items-center justify-between gap-3 text-sm">
+        <span className="inline-flex items-center gap-2 font-semibold text-slate-800">
+          <Spinner />
+          {STAGE_LABEL[stage]}
+          <span className="text-slate-400 font-medium">
+            (step {stage === 'checking' ? 1 : stage === 'saving' ? 2 : 3} of 3)
+          </span>
+        </span>
+        {stage !== 'finishing' && total > 0 && (
+          <span className="tabular-nums font-semibold text-slate-600">
+            {done.toLocaleString()} / {total.toLocaleString()}
+          </span>
+        )}
+      </div>
+      <div
+        className="h-2.5 rounded-full bg-slate-100 overflow-hidden"
+        role="progressbar"
+        aria-label={STAGE_LABEL[stage]}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={pct}
+      >
+        <div
+          className="h-full bg-[#2B4C7E] rounded-full transition-[width] duration-300 motion-reduce:transition-none"
+          style={{ width: `${pct}%` }}
+        />
+      </div>
+      <p className="text-xs text-slate-500">Keep this page open until the import finishes.</p>
     </div>
   );
 };

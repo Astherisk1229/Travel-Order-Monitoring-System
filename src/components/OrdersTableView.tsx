@@ -28,6 +28,8 @@ import { splitDestinations } from '../utils/destinationList';
 interface OrdersTableViewProps {
   orders: TravelOrder[];
   onStatusChange: (id: string, status: OrderStatus) => Promise<void>;
+  /** Orders whose status change is being saved. */
+  savingStatusIds?: ReadonlySet<string>;
   onEdit: (order: TravelOrder) => void;
   onDelete: (order: TravelOrder) => void;
   onNavigateNew: () => void;
@@ -44,6 +46,7 @@ function foldForSearch(value: string): string {
 export const OrdersTableView: React.FC<OrdersTableViewProps> = ({
   orders,
   onStatusChange,
+  savingStatusIds,
   onEdit,
   onDelete,
   onNavigateNew,
@@ -424,6 +427,7 @@ export const OrdersTableView: React.FC<OrdersTableViewProps> = ({
                       <InlineStatusSelect
                         status={order.status}
                         ariaLabel={`Status for ${order.toNumber}`}
+                        busy={savingStatusIds?.has(order.id)}
                         onChange={(next) => void onStatusChange(order.id, next)}
                       />
                     </td>

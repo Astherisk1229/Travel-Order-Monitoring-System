@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Lock, Unlock, X } from 'lucide-react';
+import { Spinner, useDelayedFlag } from './Loading';
 import {
   Classification,
   ORDER_STATUSES,
@@ -50,6 +51,7 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
   const [remarks, setRemarks] = useState('');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  const showSaving = useDelayedFlag(saving);
   const [barangaysLoaded, setBarangaysLoaded] = useState(false);
 
   useEffect(() => {
@@ -76,11 +78,11 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
     if (!order) return;
     const onKey = (e: KeyboardEvent) => {
       // Ignore Escape that a suggestion list already used to close itself.
-      if (e.key === 'Escape' && !e.defaultPrevented) onClose();
+      if (e.key === 'Escape' && !e.defaultPrevented && !saving) onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [order, onClose]);
+  }, [order, onClose, saving]);
 
   const travellerSummaries = useMemo(
     () => buildTravellerSummaries(existingOrders),
@@ -193,8 +195,9 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
           <button
             type="button"
             onClick={onClose}
+            disabled={saving}
             aria-label="Close edit modal"
-            className="p-2 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg"
+            className="p-2 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg disabled:opacity-40"
           >
             <X className="w-5 h-5" />
           </button>
@@ -389,16 +392,19 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="min-h-[42px] px-4 py-2 text-[14px] font-semibold text-slate-700 bg-white border border-slate-300 rounded-xl hover:bg-slate-50"
+              disabled={saving}
+              className="min-h-[42px] px-4 py-2 text-[14px] font-semibold text-slate-700 bg-white border border-slate-300 rounded-xl hover:bg-slate-50 disabled:opacity-50"
             >
               Discard Changes
             </button>
             <button
               type="submit"
               disabled={saving}
-              className="min-h-[42px] px-5 py-2 text-[14px] font-semibold text-white bg-[#2B4C7E] rounded-xl hover:bg-[#223D66] disabled:opacity-50"
+              aria-busy={saving}
+              className="inline-flex items-center justify-center gap-2 min-h-[42px] px-5 py-2 text-[14px] font-semibold text-white bg-[#2B4C7E] rounded-xl hover:bg-[#223D66] disabled:opacity-80 disabled:cursor-wait"
             >
-              Save Changes
+              {showSaving && <Spinner />}
+              {showSaving ? 'Saving…' : 'Save Changes'}
             </button>
           </div>
         </form>
