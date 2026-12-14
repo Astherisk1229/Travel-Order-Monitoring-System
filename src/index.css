@@ -29,3 +29,11 @@
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
+
+/* Keyboard focus must always be visible (WCAG 2.4.7). Kept outside any
+   layer so it wins over Tailwind's focus:outline-none utilities. The offset
+   leaves a gap so the ring shows on dark buttons as well as light fields. */
+:where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 3px solid #1d4ed8;
+  outline-offset: 2px;
+}

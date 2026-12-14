@@ -57,6 +57,7 @@ import { SummaryView } from './components/SummaryView';
 import { EditOrderModal } from './components/EditOrderModal';
 import { CsvImportModal } from './components/CsvImportModal';
 import { PageSkeleton } from './components/Loading';
+import { useDialogFocus } from './components/useDialogFocus';
 import {
   ConfirmDialog,
   ConfirmDialogState,
@@ -118,6 +119,17 @@ export default function App() {
 
   const [activeView, setActiveView] = useState<NavView>('new');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const sidebarRef = useRef<HTMLElement>(null);
+  // Phone menu: focus moves into it, stays inside, and Escape closes it.
+  useDialogFocus(sidebarRef, mobileMenuOpen);
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileMenuOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [mobileMenuOpen]);
   const [isNewFormDirty, setIsNewFormDirty] = useState(false);
 
   const [editingOrder, setEditingOrder] = useState<TravelOrder | null>(null);
@@ -129,10 +141,29 @@ export default function App() {
     setNotification(next);
   }, []);
 
+  // Banners close by themselves: after 5 s, or 20 s when they offer Undo.
+  // The timer waits while the pointer or keyboard focus is on the banner.
+  const [bannerHeld, setBannerHeld] = useState(false);
   useEffect(() => {
-    if (!notification || notification.mode === 'modal') return;
-    const timer = window.setTimeout(() => setNotification(null), 5000);
+    if (!notification || notification.mode === 'modal' || bannerHeld) return;
+    const delay = notification.actionLabel ? 20000 : 5000;
+    const timer = window.setTimeout(() => setNotification(null), delay);
     return () => window.clearTimeout(timer);
+  }, [notification, bannerHeld]);
+
+  // Alt+Z runs the banner's action (Undo) from anywhere, so keyboard users
+  // don't have to find the banner.
+  useEffect(() => {
+    if (!notification || notification.mode === 'modal' || !notification.onAction) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.altKey && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        notification.onAction?.();
+        setNotification(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
   }, [notification]);
 
   // Warn before reloading or closing the tab with a half-filled new order.
@@ -752,7 +783,9 @@ export default function App() {
         <button
           type="button"
           onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-          aria-label="Toggle navigation menu"
+          aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
+          aria-expanded={mobileMenuOpen}
+          aria-controls="app-sidebar"
           className="p-2 text-slate-700 hover:bg-slate-100 rounded-lg shrink-0"
         >
           {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
@@ -768,8 +801,10 @@ export default function App() {
 
       {/* Sidebar */}
       <aside
+        id="app-sidebar"
+        ref={sidebarRef}
         className={`fixed lg:sticky top-0 left-0 z-40 h-screen w-64 bg-white border-r border-slate-200/90 flex flex-col justify-between transition-transform duration-150 ${
-          mobileMenuOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
+          mobileMenuOpen ? 'translate-x-0' : '-translate-x-full invisible lg:visible lg:translate-x-0'
         }`}
       >
         <div className="p-5 space-y-6">
@@ -788,6 +823,7 @@ export default function App() {
                   key={item.id}
                   type="button"
                   onClick={() => navigateTo(item.id)}
+                  aria-current={isActive ? 'page' : undefined}
                   className={`w-full min-h-[44px] px-3.5 py-2.5 rounded-xl text-[14px] font-semibold flex items-center justify-between gap-3 transition-colors whitespace-nowrap ${
                     isActive
                       ? 'bg-[#2B4C7E] text-white'
@@ -980,7 +1016,14 @@ export default function App() {
 
       <ConfirmDialog dialog={confirmDialog} onClose={() => setConfirmDialog(null)} />
 
-      <NotificationDialog notification={notification} onClose={() => setNotification(null)} />
+      <NotificationDialog
+        notification={notification}
+        onClose={() => {
+          setNotification(null);
+          setBannerHeld(false);
+        }}
+        onHoldChange={setBannerHeld}
+      />
     </div>
   );
 }

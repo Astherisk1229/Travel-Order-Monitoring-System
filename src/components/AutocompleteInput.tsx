@@ -110,6 +110,18 @@ export const AutocompleteInput: React.FC<AutocompleteInputProps> = ({
     } else if (e.key === 'Enter' && highlightedIndex >= 0) {
       e.preventDefault();
       selectSuggestion(filteredSuggestions[highlightedIndex].label);
+    } else if (e.key === 'Enter') {
+      // Nothing highlighted: if the typed text is the start of a suggestion
+      // (e.g. "Batangas City" -> "Batangas City, Batangas"), take that
+      // suggestion instead of saving the raw text.
+      const typed = value.trim().toLowerCase();
+      const match = typed
+        ? filteredSuggestions.find((o) => o.label.toLowerCase().startsWith(typed))
+        : undefined;
+      if (match) {
+        e.preventDefault();
+        selectSuggestion(match.label);
+      }
     } else if (e.key === 'Tab' && highlightedIndex >= 0) {
       selectSuggestion(filteredSuggestions[highlightedIndex].label);
       setIsOpen(false);
@@ -164,6 +176,12 @@ export const AutocompleteInput: React.FC<AutocompleteInputProps> = ({
         aria-expanded={showDropdown}
         aria-controls={listboxId}
         aria-autocomplete="list"
+        aria-activedescendant={
+          showDropdown && highlightedIndex >= 0 ? `${listboxId}-opt-${highlightedIndex}` : undefined
+        }
+        aria-invalid={error ? true : undefined}
+        aria-required={required || undefined}
+        aria-describedby={error ? `${inputId}-error` : undefined}
         placeholder={placeholder}
         onFocus={() => {
           setIsOpen(true);
@@ -178,6 +196,12 @@ export const AutocompleteInput: React.FC<AutocompleteInputProps> = ({
           setHighlightedIndex(-1);
         }}
         onKeyDown={handleKeyDown}
+        onBlur={() => {
+          // Close the list when focus leaves (options use mousedown, so a
+          // click on one is handled before this runs).
+          setIsOpen(false);
+          setHighlightedIndex(-1);
+        }}
         className={`w-full min-h-[46px] px-4 py-2.5 text-[15px] bg-[#FAFBFD] focus:bg-white border rounded-xl text-slate-800 placeholder:text-slate-400 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2B4C7E]/30 ${
           error
             ? 'border-rose-400 focus-visible:border-rose-500 focus-visible:ring-rose-500/30'
@@ -196,6 +220,7 @@ export const AutocompleteInput: React.FC<AutocompleteInputProps> = ({
             return (
               <li
                 key={item.label}
+                id={`${listboxId}-opt-${idx}`}
                 role="option"
                 aria-selected={active}
                 onMouseDown={(e) => {
@@ -220,7 +245,7 @@ export const AutocompleteInput: React.FC<AutocompleteInputProps> = ({
       )}
 
       {error && (
-        <p className="mt-1.5 text-sm text-rose-700 font-medium" role="alert">
+        <p id={`${inputId}-error`} className="mt-1.5 text-sm text-rose-700 font-medium" role="alert">
           {error}
         </p>
       )}

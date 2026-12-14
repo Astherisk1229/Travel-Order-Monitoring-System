@@ -1,4 +1,5 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
+import { useDialogFocus } from './useDialogFocus';
 import { AlertTriangle, CloudOff, RefreshCw, X } from 'lucide-react';
 import { TravelOrder, TravelOrderInput } from '../types/travelOrder';
 import { QueuedChange } from '../services/offlineQueue';
@@ -113,6 +114,8 @@ function describe(change: QueuedChange): string {
 }
 
 export const SyncPanel: React.FC<SyncPanelProps> = ({ isOpen, changes, online, onClose, onEdit }) => {
+  const panelRef = useRef<HTMLDivElement>(null);
+  useDialogFocus(panelRef, isOpen);
   useEffect(() => {
     if (!isOpen) return;
     const onKey = (e: KeyboardEvent) => {
@@ -134,7 +137,7 @@ export const SyncPanel: React.FC<SyncPanelProps> = ({ isOpen, changes, online, o
       aria-modal="true"
       aria-labelledby="sync-panel-title"
     >
-      <div className="bg-white border border-slate-200 rounded-2xl w-full max-w-3xl max-h-[90vh] shadow-xl flex flex-col">
+      <div ref={panelRef} className="bg-white border border-slate-200 rounded-2xl w-full max-w-3xl max-h-[90vh] shadow-xl flex flex-col">
         <div className="px-6 pt-5 pb-4 flex items-start justify-between gap-4 border-b border-slate-100">
           <div>
             <h2 id="sync-panel-title" className="text-lg font-bold text-slate-800">

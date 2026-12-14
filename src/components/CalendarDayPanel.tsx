@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useDialogFocus } from './useDialogFocus';
 import { ChevronLeft, ChevronRight, Search, X } from 'lucide-react';
 import { OrderStatus, ORDER_STATUSES, TravelOrder } from '../types/travelOrder';
 import { formatTravelRange, parseISODate } from '../utils/dates';
@@ -43,14 +44,9 @@ export const CalendarDayPanel: React.FC<CalendarDayPanelProps> = ({
   const panelRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
 
-  // Focus the panel when it opens; give focus back to what opened it when it closes.
-  useEffect(() => {
-    const opener = document.activeElement as HTMLElement | null;
-    closeRef.current?.focus();
-    return () => {
-      if (opener && document.contains(opener)) opener.focus();
-    };
-  }, []);
+  // Focus the panel when it opens, keep Tab inside it, and give focus back
+  // to what opened it when it closes.
+  useDialogFocus(panelRef, true, '[data-day-panel-close]');
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -134,6 +130,7 @@ export const CalendarDayPanel: React.FC<CalendarDayPanelProps> = ({
               </button>
               <button
                 ref={closeRef}
+                data-day-panel-close
                 type="button"
                 onClick={onClose}
                 aria-label="Close"

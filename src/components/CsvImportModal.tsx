@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useDialogFocus } from './useDialogFocus';
 import { AlertTriangle, CheckCircle2, FileSpreadsheet, Upload, X } from 'lucide-react';
 import {
   Classification,
@@ -43,6 +44,9 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
   const [progress, setProgress] = useState<ImportProgress | null>(null);
   // True from choosing a file until it has been read and checked.
   const [readingFile, setReadingFile] = useState(false);
+
+  const panelRef = useRef<HTMLDivElement>(null);
+  useDialogFocus(panelRef, isOpen);
 
   const resetState = () => {
     setReadingFile(false);
@@ -180,7 +184,7 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
       aria-modal="true"
       aria-labelledby="csv-import-title"
     >
-      <div className="bg-white border border-slate-200 rounded-2xl w-full max-w-4xl shadow-xl overflow-hidden my-auto max-h-[92vh] flex flex-col">
+      <div ref={panelRef} className="bg-white border border-slate-200 rounded-2xl w-full max-w-4xl shadow-xl overflow-hidden my-auto max-h-[92vh] flex flex-col">
         <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2.5">
             <FileSpreadsheet className="w-5 h-5 text-[#2B4C7E]" />
