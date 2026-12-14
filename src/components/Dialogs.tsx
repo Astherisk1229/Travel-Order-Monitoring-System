@@ -98,7 +98,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({ dialog, onClose })
         <div className="px-6 pb-6 space-y-3 text-[15px] text-slate-600 leading-relaxed">
           <p>{dialog.message}</p>
           {dialog.detail && (
-            <div className="p-3.5 rounded-xl bg-[#F6F7F9] border border-slate-200 text-sm text-slate-700">
+            <div className="p-3.5 rounded-xl bg-[#F6F7F9] border border-slate-200 text-sm text-slate-700 whitespace-pre-line">
               {dialog.detail}
             </div>
           )}

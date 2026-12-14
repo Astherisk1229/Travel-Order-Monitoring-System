@@ -399,6 +399,42 @@ export async function updateTravelOrderStatusDoc(
   }
 }
 
+/**
+ * Sets the same status on many orders at once (e.g. closing old imported
+ * trips). Needs a connection; writes in batches under the Firestore limit.
+ * Returns how many were saved.
+ */
+export async function updateTravelOrderStatusBulk(
+  ids: string[],
+  status: OrderStatus
+): Promise<number> {
+  if (!ORDER_STATUSES.includes(status)) {
+    throw new Error('Invalid status.');
+  }
+  let saved = 0;
+  for (let i = 0; i < ids.length; i += BATCH_WRITE_LIMIT) {
+    const chunk = ids.slice(i, i + BATCH_WRITE_LIMIT);
+    const batch = writeBatch(db);
+    for (const id of chunk) {
+      batch.update(doc(db, COLLECTION_PATH, id), { status, updatedAt: serverTimestamp() });
+    }
+    try {
+      await batch.commit();
+      saved += chunk.length;
+    } catch (error) {
+      if (saved > 0) {
+        throw new Error(
+          `Stopped after ${saved} of ${ids.length} orders were updated. Try again to finish the rest. (${
+            error instanceof Error ? error.message : String(error)
+          })`
+        );
+      }
+      rethrowAsFirestoreError(error, OperationType.UPDATE, COLLECTION_PATH);
+    }
+  }
+  return saved;
+}
+
 function checkGuard(snap: DocumentSnapshot, guard: WriteGuard): void {
   if (guard.expectedUpdatedAt === undefined) return;
   if (!snap.exists()) throw new OrderConflictError(null);
