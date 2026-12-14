@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Lock, Unlock, X } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useDialogFocus } from './useDialogFocus';
+import { Lock, Trash2, Unlock, X } from 'lucide-react';
 import { Spinner, useDelayedFlag } from './Loading';
 import {
   Classification,
@@ -8,7 +9,8 @@ import {
   TravelOrder,
   TravelOrderInput,
 } from '../types/travelOrder';
-import { isValidToNumber } from '../utils/toNumber';
+import { farAheadWarning, generateNextToNumber, isValidToNumber } from '../utils/toNumber';
+import { useToCounter } from './useToCounter';
 import {
   buildTravellerSummaries,
   searchTravellerOptions,
@@ -31,6 +33,8 @@ interface EditOrderModalProps {
   existingOrders: TravelOrder[];
   onClose: () => void;
   onSave: (id: string, patch: Partial<TravelOrderInput>) => Promise<void>;
+  /** Moves the order to "Recently deleted" (it can be restored for 30 days). */
+  onDelete?: (order: TravelOrder) => void;
 }
 
 export const EditOrderModal: React.FC<EditOrderModalProps> = ({
@@ -38,6 +42,7 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
   existingOrders,
   onClose,
   onSave,
+  onDelete,
 }) => {
   const [overrideToNumber, setOverrideToNumber] = useState(false);
   const [toNumber, setToNumber] = useState('');
@@ -53,6 +58,14 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
   const [saving, setSaving] = useState(false);
   const showSaving = useDelayedFlag(saving);
   const [barangaysLoaded, setBarangaysLoaded] = useState(false);
+  // "Discard changes?" question shown inside the dialog.
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  // A typed TO # far above the last one needs a second Save to confirm.
+  const [farAheadConfirmed, setFarAheadConfirmed] = useState('');
+  const typedYy = /^\d{2}-/.test(toNumber.trim()) ? toNumber.trim().slice(0, 2) : '';
+  const counterLast = useToCounter(typedYy);
+  const panelRef = useRef<HTMLDivElement>(null);
+  useDialogFocus(panelRef, Boolean(order), '#edit-name');
 
   useEffect(() => {
     void preloadBarangays().then(() => setBarangaysLoaded(true));
@@ -72,17 +85,50 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
     setStatus(order.status);
     setRemarks(order.remarks);
     setError('');
+    setConfirmDiscard(false);
+    setFarAheadConfirmed('');
   }, [order]);
+
+  const isDirty = Boolean(
+    order &&
+      (toNumber.trim() !== order.toNumber ||
+        entryDate !== order.entryDate ||
+        name.trim() !== order.name.trim() ||
+        travelStartDate !== order.travelStartDate ||
+        travelEndDate !== order.travelEndDate ||
+        joinDestinations(destinations) !== joinDestinations(splitDestinations(order.destination)) ||
+        classification !== order.classification ||
+        status !== order.status ||
+        remarks.trim() !== order.remarks.trim())
+  );
+
+  // Close, but ask first when something was changed.
+  const requestClose = useCallback(() => {
+    if (saving) return;
+    if (isDirty) {
+      setConfirmDiscard(true);
+      requestAnimationFrame(() =>
+        document.getElementById('edit-keep-editing')?.focus()
+      );
+    } else {
+      onClose();
+    }
+  }, [saving, isDirty, onClose]);
 
   useEffect(() => {
     if (!order) return;
     const onKey = (e: KeyboardEvent) => {
       // Ignore Escape that a suggestion list already used to close itself.
-      if (e.key === 'Escape' && !e.defaultPrevented && !saving) onClose();
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (confirmDiscard) {
+        setConfirmDiscard(false);
+      } else {
+        requestClose();
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [order, onClose, saving]);
+  }, [order, requestClose, confirmDiscard]);
 
   const travellerSummaries = useMemo(
     () => buildTravellerSummaries(existingOrders),
@@ -133,6 +179,18 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
     if (duplicate) {
       setError(`TO # ${trimmedTo} already exists on another order.`);
       return;
+    }
+    if (toNumberChanged && farAheadConfirmed !== trimmedTo) {
+      const others = existingOrders.filter((o) => o.id !== order.id);
+      const reference =
+        counterLast ??
+        Number.parseInt(generateNextToNumber(others, `20${typedYy}-01-01`).slice(3), 10) - 1;
+      const warning = farAheadWarning(trimmedTo, reference);
+      if (warning) {
+        setFarAheadConfirmed(trimmedTo);
+        setError(warning);
+        return;
+      }
     }
     if (!name.trim()) {
       setError('Traveller name is required.');
@@ -187,16 +245,19 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
       aria-modal="true"
       aria-labelledby="edit-order-title"
     >
-      <div className="bg-white border border-slate-200 rounded-2xl w-full max-w-2xl shadow-xl overflow-hidden my-auto">
+      <div
+        ref={panelRef}
+        className="bg-white border border-slate-200 rounded-2xl w-full max-w-2xl shadow-xl overflow-hidden my-auto"
+      >
         <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
           <h2 id="edit-order-title" className="text-lg font-bold text-slate-800">
             Edit Travel Order <span className="font-mono text-[#2B4C7E]">{order.toNumber}</span>
           </h2>
           <button
             type="button"
-            onClick={onClose}
+            onClick={requestClose}
             disabled={saving}
-            aria-label="Close edit modal"
+            aria-label="Close edit dialog"
             className="p-2 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg disabled:opacity-40"
           >
             <X className="w-5 h-5" />
@@ -388,25 +449,65 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
             />
           </div>
 
-          <div className="pt-4 border-t border-slate-100 flex items-center justify-end gap-3">
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={saving}
-              className="min-h-[42px] px-4 py-2 text-[14px] font-semibold text-slate-700 bg-white border border-slate-300 rounded-xl hover:bg-slate-50 disabled:opacity-50"
+          {confirmDiscard ? (
+            <div
+              role="alertdialog"
+              aria-labelledby="edit-discard-question"
+              className="pt-4 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
             >
-              Discard Changes
-            </button>
-            <button
-              type="submit"
-              disabled={saving}
-              aria-busy={saving}
-              className="inline-flex items-center justify-center gap-2 min-h-[42px] px-5 py-2 text-[14px] font-semibold text-white bg-[#2B4C7E] rounded-xl hover:bg-[#223D66] disabled:opacity-80 disabled:cursor-wait"
-            >
-              {showSaving && <Spinner />}
-              {showSaving ? 'Saving…' : 'Save Changes'}
-            </button>
-          </div>
+              <p id="edit-discard-question" className="text-[14px] font-semibold text-slate-800">
+                Discard your changes to {order.toNumber}?
+              </p>
+              <div className="flex items-center justify-end gap-3">
+                <button
+                  id="edit-keep-editing"
+                  type="button"
+                  onClick={() => setConfirmDiscard(false)}
+                  className="min-h-[42px] px-4 py-2 text-[14px] font-semibold text-white bg-[#2B4C7E] rounded-xl hover:bg-[#223D66]"
+                >
+                  Keep Editing
+                </button>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="min-h-[42px] px-4 py-2 text-[14px] font-semibold text-rose-700 bg-white border border-rose-300 rounded-xl hover:bg-rose-50"
+                >
+                  Discard Changes
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center justify-end gap-3">
+              {onDelete && (
+                <button
+                  type="button"
+                  onClick={() => onDelete(order)}
+                  disabled={saving}
+                  className="mr-auto inline-flex items-center gap-1.5 min-h-[42px] px-3 py-2 text-[14px] font-semibold text-rose-700 hover:bg-rose-50 rounded-xl disabled:opacity-50"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  Delete Order
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onClose}
+                disabled={saving}
+                className="min-h-[42px] px-4 py-2 text-[14px] font-semibold text-slate-700 bg-white border border-slate-300 rounded-xl hover:bg-slate-50 disabled:opacity-50"
+              >
+                {isDirty ? 'Discard Changes' : 'Close'}
+              </button>
+              <button
+                type="submit"
+                disabled={saving}
+                aria-busy={saving}
+                className="inline-flex items-center justify-center gap-2 min-h-[42px] px-5 py-2 text-[14px] font-semibold text-white bg-[#2B4C7E] rounded-xl hover:bg-[#223D66] disabled:opacity-80 disabled:cursor-wait"
+              >
+                {showSaving && <Spinner />}
+                {showSaving ? 'Saving…' : 'Save Changes'}
+              </button>
+            </div>
+          )}
         </form>
       </div>
     </div>

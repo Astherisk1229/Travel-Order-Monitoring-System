@@ -83,28 +83,20 @@ export const TimelineView: React.FC<TimelineViewProps> = ({ orders, onEdit }) =>
     [orders, showCancelled]
   );
 
-  /** Orders per month (YYYY-MM). A trip that crosses months counts in each. */
+  /**
+   * Orders per month (YYYY-MM), counted in the month their travel starts and
+   * including every status: the same numbers as the Monthly Summary and the
+   * All Orders "Travel month" filter.
+   */
   const monthCounts = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const o of visibleOrders) {
+    for (const o of orders) {
       const start = o.travelStartDate?.slice(0, 7);
-      const end = (o.travelEndDate || o.travelStartDate)?.slice(0, 7);
-      if (!/^\d{4}-\d{2}$/.test(start ?? '') || !/^\d{4}-\d{2}$/.test(end ?? '') || end < start) continue;
-      let [y, m] = start.split('-').map(Number);
-      // Guard against bad data producing a huge loop.
-      for (let i = 0; i < 120; i++) {
-        const key = `${y}-${String(m).padStart(2, '0')}`;
-        counts.set(key, (counts.get(key) ?? 0) + 1);
-        if (key === end) break;
-        m += 1;
-        if (m > 12) {
-          m = 1;
-          y += 1;
-        }
-      }
+      if (!/^\d{4}-\d{2}$/.test(start ?? '')) continue;
+      counts.set(start, (counts.get(start) ?? 0) + 1);
     }
     return counts;
-  }, [visibleOrders]);
+  }, [orders]);
 
   const monthOrders = useMemo(() => {
     return orders

@@ -15,7 +15,10 @@ interface SummaryViewProps {
 
 interface MonthBucket {
   monthKey: string;
+  /** Destinations (an order to 3 places counts 3). */
   total: number;
+  /** Orders whose travel starts in the month. */
+  orders: number;
   byClass: Record<Classification, number>;
   byStatus: Record<OrderStatus, number>;
 }
@@ -24,6 +27,7 @@ function emptyBucket(monthKey: string): MonthBucket {
   return {
     monthKey,
     total: 0,
+    orders: 0,
     byClass: {
       [Classification.Regular]: 0,
       [Classification.Split]: 0,
@@ -67,6 +71,7 @@ export const SummaryView: React.FC<SummaryViewProps> = ({ orders }) => {
       // Each destination counts separately: an order to 3 places counts as 3.
       const n = Math.max(1, countDestinations(o.destination));
       bucket.total += n;
+      bucket.orders += 1;
       bucket.byClass[o.classification] = (bucket.byClass[o.classification] ?? 0) + n;
       bucket.byStatus[o.status] = (bucket.byStatus[o.status] ?? 0) + n;
       map.set(key, bucket);
@@ -79,6 +84,7 @@ export const SummaryView: React.FC<SummaryViewProps> = ({ orders }) => {
     const agg = emptyBucket(selectedYear);
     for (const b of monthlyBuckets) {
       agg.total += b.total;
+      agg.orders += b.orders;
       for (const c of CLASSIFICATIONS) agg.byClass[c] += b.byClass[c];
       for (const s of ORDER_STATUSES) agg.byStatus[s] += b.byStatus[s];
     }
@@ -98,9 +104,15 @@ export const SummaryView: React.FC<SummaryViewProps> = ({ orders }) => {
           <h2 className="text-lg font-bold text-slate-800">
             {formatMonthLabel(activeMonthBucket.monthKey)} Overview
           </h2>
-          <p className="text-sm text-slate-500 mt-0.5">
-            Select a year or month to inspect classification and status counts. Each destination
-            counts separately, so an order to 3 places counts as 3.
+          <p className="text-[15px] text-slate-700 mt-1 tabular-nums">
+            <strong className="text-slate-900">{activeMonthBucket.orders}</strong>{' '}
+            {activeMonthBucket.orders === 1 ? 'order' : 'orders'} ·{' '}
+            <strong className="text-slate-900">{activeMonthBucket.total}</strong>{' '}
+            {activeMonthBucket.total === 1 ? 'destination' : 'destinations'}
+          </p>
+          <p className="text-sm text-slate-600 mt-0.5">
+            Orders count in the month their travel starts (same as All Orders "Travel month" and
+            the Calendar). The charts count destinations: an order to 3 places counts as 3.
           </p>
         </div>
 
@@ -130,7 +142,7 @@ export const SummaryView: React.FC<SummaryViewProps> = ({ orders }) => {
           >
             {monthlyBuckets.map((b) => (
               <option key={b.monthKey} value={b.monthKey}>
-                {formatMonthLabel(b.monthKey)} ({b.total})
+                {formatMonthLabel(b.monthKey)} ({b.orders} {b.orders === 1 ? 'order' : 'orders'})
               </option>
             ))}
           </select>
@@ -280,7 +292,8 @@ const MonthlyBreakdown: React.FC<MonthlyBreakdownProps> = ({
       <div className="px-5 py-4 border-b border-slate-100 flex flex-wrap items-baseline justify-between gap-2">
         <h3 className="text-base font-bold text-slate-800">{year} Monthly Breakdown</h3>
         <span className="text-sm text-slate-500 tabular-nums">
-          Year total: <strong className="text-slate-800">{yearTotals.total}</strong>
+          Year total: <strong className="text-slate-800">{yearTotals.orders}</strong> orders ·{' '}
+          <strong className="text-slate-800">{yearTotals.total}</strong> destinations
           <span className="text-slate-400"> · click a month to inspect it above</span>
         </span>
       </div>
@@ -339,7 +352,8 @@ const MonthlyBreakdown: React.FC<MonthlyBreakdownProps> = ({
             <thead>
               <tr className="bg-[#F8F9FB] text-[13px] font-semibold text-slate-500">
                 <th className="py-2.5 px-5 whitespace-nowrap">Month</th>
-                <th className="py-2.5 px-3 text-right whitespace-nowrap">Total</th>
+                <th className="py-2.5 px-3 text-right whitespace-nowrap">Orders</th>
+                <th className="py-2.5 px-3 text-right whitespace-nowrap">Destinations</th>
                 {CLASSIFICATIONS.map((c) => (
                   <th key={c} className="py-2.5 px-3 text-right whitespace-nowrap">{c}</th>
                 ))}
@@ -369,6 +383,7 @@ const MonthlyBreakdown: React.FC<MonthlyBreakdownProps> = ({
                     <td className="py-2.5 px-5 font-semibold text-slate-800 whitespace-nowrap">
                       {formatMonthLabel(b.monthKey)}
                     </td>
+                    <td className="py-2.5 px-3 text-right font-bold text-slate-800">{b.orders}</td>
                     <td className="py-2.5 px-3 text-right font-bold text-slate-800">{b.total}</td>
                     {CLASSIFICATIONS.map((c) => (
                       <Cell key={c} value={b.byClass[c]} />
@@ -384,6 +399,7 @@ const MonthlyBreakdown: React.FC<MonthlyBreakdownProps> = ({
             <tfoot>
               <tr className="bg-[#F8F9FB] border-t border-slate-200 font-bold text-slate-800">
                 <td className="py-3 px-5 whitespace-nowrap">Year total</td>
+                <td className="py-3 px-3 text-right">{yearTotals.orders}</td>
                 <td className="py-3 px-3 text-right">{yearTotals.total}</td>
                 {CLASSIFICATIONS.map((c) => (
                   <td key={c} className="py-3 px-3 text-right">{yearTotals.byClass[c]}</td>

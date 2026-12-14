@@ -40,6 +40,8 @@ export interface TravelOrder {
   remarks: string;
   createdAt: string; // ISO timestamp
   updatedAt: string; // ISO timestamp
+  /** Set while the order is in "Recently deleted" (ISO timestamp). */
+  deletedAt?: string;
   /** Set when this order has a change saved on this device that is not in the database yet. */
   syncState?: SyncState;
 }
@@ -64,7 +66,8 @@ export type SortDirection = 'asc' | 'desc';
 
 export interface OrderFilters {
   search: string;
-  month: string; // '' for all, or 'YYYY-MM'
+  month: string; // travel start month: '' for all, or 'YYYY-MM'
+  entryMonth: string; // entry month: '' for all, or 'YYYY-MM'
   classification: Classification | 'ALL';
   status: OrderStatus | 'ALL';
 }

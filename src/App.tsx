@@ -16,13 +16,15 @@ import {
   TravelOrder,
   TravelOrderInput,
 } from './types/travelOrder';
-import { buildSampleTravelOrders } from './services/storage';
 import {
   SHARED_ACTOR,
   clearLegacyLocalOrders,
   createDocId,
   createTravelOrderDoc,
   deleteTravelOrderDoc,
+  DELETED_KEEP_DAYS,
+  purgeTravelOrderDoc,
+  restoreTravelOrderDoc,
   getTravelOrderInputProblem,
   importTravelOrdersBulk,
   isOfflineError,
@@ -55,8 +57,10 @@ import { OpenOrdersView } from './components/OpenOrdersView';
 import { TimelineView } from './components/TimelineView';
 import { SummaryView } from './components/SummaryView';
 import { EditOrderModal } from './components/EditOrderModal';
+import { RecentlyDeletedDialog } from './components/RecentlyDeletedDialog';
 import { CsvImportModal } from './components/CsvImportModal';
 import { PageSkeleton } from './components/Loading';
+import { useDialogFocus } from './components/useDialogFocus';
 import {
   ConfirmDialog,
   ConfirmDialogState,
@@ -92,6 +96,9 @@ export default function App() {
   const user = SHARED_ACTOR;
 
   const [serverOrders, setOrders] = useState<TravelOrder[]>([]);
+  // Orders in "Recently deleted" (kept 30 days, then removed for good).
+  const [deletedOrders, setDeletedOrders] = useState<TravelOrder[]>([]);
+  const [deletedOpen, setDeletedOpen] = useState(false);
   // Changes saved on this device that are not in the database yet.
   const [queued, setQueued] = useState<QueuedChange[]>(() => getQueuedChanges());
   useEffect(() => subscribeQueue(setQueued), []);
@@ -114,10 +121,30 @@ export default function App() {
   ordersRef.current = orders;
   const [loading, setLoading] = useState(true);
   const [dbError, setDbError] = useState<string | null>(null);
+  // True while the order list comes from the database itself (not only from
+  // this device's saved copy). False on a PC that cannot reach the database.
+  const [dbLive, setDbLive] = useState(false);
+  const dbLiveRef = useRef(false);
+  dbLiveRef.current = dbLive;
+  const [serverSeen, setServerSeen] = useState(false);
+  // Shown when nothing could be loaded after a while.
+  const [unreachable, setUnreachable] = useState(false);
+  const [workWithoutDb, setWorkWithoutDb] = useState(false);
   const [legacyLocalCount, setLegacyLocalCount] = useState<number>(0);
 
   const [activeView, setActiveView] = useState<NavView>('new');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const sidebarRef = useRef<HTMLElement>(null);
+  // Phone menu: focus moves into it, stays inside, and Escape closes it.
+  useDialogFocus(sidebarRef, mobileMenuOpen);
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileMenuOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [mobileMenuOpen]);
   const [isNewFormDirty, setIsNewFormDirty] = useState(false);
 
   const [editingOrder, setEditingOrder] = useState<TravelOrder | null>(null);
@@ -129,10 +156,29 @@ export default function App() {
     setNotification(next);
   }, []);
 
+  // Banners close by themselves: after 5 s, or 20 s when they offer Undo.
+  // The timer waits while the pointer or keyboard focus is on the banner.
+  const [bannerHeld, setBannerHeld] = useState(false);
   useEffect(() => {
-    if (!notification || notification.mode === 'modal') return;
-    const timer = window.setTimeout(() => setNotification(null), 5000);
+    if (!notification || notification.mode === 'modal' || bannerHeld) return;
+    const delay = notification.actionLabel === 'Undo' ? 20000 : 5000;
+    const timer = window.setTimeout(() => setNotification(null), delay);
     return () => window.clearTimeout(timer);
+  }, [notification, bannerHeld]);
+
+  // Alt+Z runs a banner's Undo from anywhere, so keyboard users
+  // don't have to find the banner.
+  useEffect(() => {
+    if (!notification || notification.mode === 'modal' || notification.actionLabel !== 'Undo' || !notification.onAction) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.altKey && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        notification.onAction?.();
+        setNotification(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
   }, [notification]);
 
   // Warn before reloading or closing the tab with a half-filled new order.
@@ -155,8 +201,17 @@ export default function App() {
     let synced = false;
     const unsubscribe = subscribeTravelOrders(
       user,
-      (items) => {
-        setOrders(items);
+      (items, fromServer) => {
+        setOrders(items.filter((o) => !o.deletedAt));
+        setDeletedOrders(items.filter((o) => o.deletedAt));
+        setDbLive(fromServer);
+        if (fromServer) {
+          setServerSeen(true);
+          setUnreachable(false);
+        }
+        // An empty list that did not come from the database is not "no
+        // orders": keep the loading screen until the database answers.
+        if (!fromServer && items.length === 0) return;
         setLoading(false);
         if (!synced) {
           synced = true;
@@ -171,6 +226,13 @@ export default function App() {
 
     return unsubscribe;
   }, [user]);
+
+  // Nothing loaded after 10 s: say so instead of showing an empty app.
+  useEffect(() => {
+    if (!loading || serverSeen) return;
+    const timer = window.setTimeout(() => setUnreachable(true), 10000);
+    return () => window.clearTimeout(timer);
+  }, [loading, serverSeen]);
 
   // Send waiting changes whenever the connection is back (and keep retrying).
   const pendingCount = queued.filter((c) => c.state === 'pending').length;
@@ -232,7 +294,7 @@ export default function App() {
     send: () => Promise<void>
   ): Promise<'saved' | 'queued'> => {
     const queueIt = () => (next ? queueUpdate(current, next) : queueDelete(current));
-    if (!navigator.onLine || findQueued(current.id)) {
+    if (!navigator.onLine || !dbLiveRef.current || findQueued(current.id)) {
       queueIt();
       return 'queued';
     }
@@ -298,7 +360,9 @@ export default function App() {
   ) => {
     try {
       let created: TravelOrder | null = null;
-      if (navigator.onLine) {
+      // Database not reachable (even if the PC says it is online): save on
+      // this device at once instead of waiting for a timeout.
+      if (navigator.onLine && dbLiveRef.current) {
         try {
           created = await createTravelOrderDoc(user, input, { autoNumber });
         } catch (err) {
@@ -311,9 +375,12 @@ export default function App() {
         const id = createDocId();
         queueCreate(id, input, autoNumber);
         setIsNewFormDirty(false);
-        const msg = `${input.name} saved on this device. TO # ${input.toNumber} is provisional: it is confirmed when you are back online${
-          autoNumber ? ', and changes to the next free number if someone else used it' : ''
-        }.`;
+        const msg =
+          autoNumber && !serverSeen && ordersRef.current.length === 0
+            ? `${input.name} saved on this device. Its TO # is given when the database can be reached.`
+            : `${input.name} saved on this device. TO # ${input.toNumber} is provisional: it is confirmed when you are back online${
+                autoNumber ? ', and changes to the next free number if someone else used it' : ''
+              }.`;
         if (addAnother) {
           notify({ mode: 'banner', tone: 'info', title: 'Saved offline', message: `${msg} Ready for next order.` });
         } else {
@@ -522,36 +589,86 @@ export default function App() {
     }
   };
 
-  const handleRequestDelete = (order: TravelOrder) => {
+  // Delete = move to "Recently deleted" (restorable for 30 days), with Undo.
+  const handleDelete = async (order: TravelOrder) => {
+    setEditingOrder(null);
+    try {
+      const result = await writeOrQueue(order, null, () => deleteTravelOrderDoc(user, order.id));
+      const queuedOnly = result === 'queued';
+      notify({
+        mode: 'banner',
+        tone: 'info',
+        title: `TO # ${order.toNumber} deleted`,
+        message: queuedOnly
+          ? `${order.name}. ${OFFLINE_NOTE}`
+          : `${order.name}. You can restore it from Recently Deleted for ${DELETED_KEEP_DAYS} days.`,
+        ...(queuedOnly
+          ? {}
+          : {
+              actionLabel: 'Undo',
+              onAction: () => {
+                void restoreTravelOrderDoc(order.id).catch((err) =>
+                  showActionError(err, 'Failed to restore the travel order.')
+                );
+              },
+            }),
+      });
+    } catch (err) {
+      showActionError(err, 'Failed to delete travel order.');
+    }
+  };
+
+  const handleRestore = async (order: TravelOrder) => {
+    try {
+      await restoreTravelOrderDoc(order.id);
+      notify({
+        mode: 'banner',
+        tone: 'success',
+        title: `TO # ${order.toNumber} restored`,
+        message: `${order.name} is back in All Orders.`,
+      });
+    } catch (err) {
+      showActionError(err, 'Failed to restore the travel order.');
+    }
+  };
+
+  const handleRequestPurge = (order: TravelOrder) => {
     setConfirmDialog({
-      title: 'Delete Travel Order?',
-      message: 'This will permanently remove the travel order from the database. This cannot be undone.',
-      detail: `${order.toNumber} · ${order.name} · ${order.destination} (${formatTravelRange(
-        order.travelStartDate,
-        order.travelEndDate
-      )})`,
-      confirmLabel: 'Yes, Delete Order',
-      cancelLabel: 'Keep Order',
+      title: 'Delete Forever?',
+      message: `This removes TO # ${order.toNumber} for good and frees its number. It cannot be restored afterwards.`,
+      detail: `${order.toNumber} · ${order.name} · ${order.destination}`,
+      confirmLabel: 'Delete Forever',
+      cancelLabel: 'Keep in Recently Deleted',
       tone: 'danger',
       onConfirm: async () => {
         try {
-          const result = await writeOrQueue(order, null, () =>
-            deleteTravelOrderDoc(user, order.id)
-          );
-          notify({
-            mode: 'banner',
-            tone: 'info',
-            title: 'Travel Order Deleted',
-            message: `Removed TO # ${order.toNumber} (${order.name}).${
-              result === 'queued' && order.syncState === undefined ? ` ${OFFLINE_NOTE}` : ''
-            }`,
-          });
+          await purgeTravelOrderDoc(order.id);
         } catch (err) {
-          showActionError(err, 'Failed to delete travel order.');
+          showActionError(err, 'Failed to delete the travel order.');
         }
       },
     });
   };
+
+  // Orders deleted more than 30 days ago are removed for good (once per visit).
+  const purgedRef = useRef(false);
+  useEffect(() => {
+    if (purgedRef.current || !online || deletedOrders.length === 0) return;
+    purgedRef.current = true;
+    const cutoff = Date.now() - DELETED_KEEP_DAYS * 86_400_000;
+    const expired = deletedOrders.filter(
+      (o) => o.deletedAt && new Date(o.deletedAt).getTime() < cutoff
+    );
+    void (async () => {
+      for (const o of expired) {
+        try {
+          await purgeTravelOrderDoc(o.id);
+        } catch (err) {
+          console.error('Could not remove an expired deleted order', err);
+        }
+      }
+    })();
+  }, [online, deletedOrders]);
 
   const handleImportBulk = async (
     inputs: TravelOrderInput[],
@@ -596,42 +713,6 @@ export default function App() {
     }
   };
 
-  const handleRequestLoadSample = () => {
-    setConfirmDialog({
-      title: 'Load Sample Travel Orders?',
-      message: 'This adds 6 example travel orders to your database so you can test searching, follow-ups, calendar, and summaries.',
-      confirmLabel: 'Load 6 Sample Orders',
-      cancelLabel: 'Cancel',
-      tone: 'primary',
-      onConfirm: async () => {
-        if (!navigator.onLine) {
-          showActionError(new Error('Loading sample orders needs an internet connection.'), '');
-          return;
-        }
-        try {
-          const sampleInputs = buildSampleTravelOrders();
-          const { imported: count, skippedTaken } = await importTravelOrdersBulk(user, sampleInputs);
-          if (count === 0 && skippedTaken.length > 0) {
-            notify({
-              mode: 'modal',
-              tone: 'info',
-              title: 'Sample Orders Already Loaded',
-              message: 'The sample travel orders are already in the database.',
-            });
-            return;
-          }
-          notify({
-            mode: 'modal',
-            tone: 'success',
-            title: 'Sample Orders Loaded',
-            message: `Added ${count} sample travel orders to your database.`,
-          });
-        } catch (err) {
-          showActionError(err, 'Failed to load sample orders.');
-        }
-      },
-    });
-  };
 
   const handleMigrateLegacyLocal = () => {
     const localRows = readLegacyLocalOrders();
@@ -752,7 +833,9 @@ export default function App() {
         <button
           type="button"
           onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-          aria-label="Toggle navigation menu"
+          aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
+          aria-expanded={mobileMenuOpen}
+          aria-controls="app-sidebar"
           className="p-2 text-slate-700 hover:bg-slate-100 rounded-lg shrink-0"
         >
           {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
@@ -768,8 +851,10 @@ export default function App() {
 
       {/* Sidebar */}
       <aside
+        id="app-sidebar"
+        ref={sidebarRef}
         className={`fixed lg:sticky top-0 left-0 z-40 h-screen w-64 bg-white border-r border-slate-200/90 flex flex-col justify-between transition-transform duration-150 ${
-          mobileMenuOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
+          mobileMenuOpen ? 'translate-x-0' : '-translate-x-full invisible lg:visible lg:translate-x-0'
         }`}
       >
         <div className="p-5 space-y-6">
@@ -788,6 +873,7 @@ export default function App() {
                   key={item.id}
                   type="button"
                   onClick={() => navigateTo(item.id)}
+                  aria-current={isActive ? 'page' : undefined}
                   className={`w-full min-h-[44px] px-3.5 py-2.5 rounded-xl text-[14px] font-semibold flex items-center justify-between gap-3 transition-colors whitespace-nowrap ${
                     isActive
                       ? 'bg-[#2B4C7E] text-white'
@@ -900,12 +986,55 @@ export default function App() {
             </div>
           )}
 
-          {loading ? (
+          {!loading && !serverSeen && (
+            <div
+              role="status"
+              className="max-w-4xl mx-auto p-4 rounded-2xl bg-amber-50 border border-amber-200 text-sm text-amber-900 font-medium"
+            >
+              Can't reach the database yet. You are seeing only what this device has saved, so lists
+              and counts may be incomplete. New orders are kept on this device and get their TO #
+              confirmed when the connection works.
+            </div>
+          )}
+
+          {loading && unreachable && !workWithoutDb ? (
+            <div
+              role="alert"
+              className="max-w-xl mx-auto mt-6 bg-white border border-amber-200 rounded-2xl p-8 text-center"
+            >
+              <h2 className="text-xl font-bold text-slate-800">Can't reach the database</h2>
+              <p className="text-[15px] text-slate-700 mt-2 leading-relaxed">
+                Your travel orders are not lost. This device has no saved copy yet and the database
+                is not answering ({online ? 'the internet works, so the database may be blocked or down' : 'no internet connection'}).
+              </p>
+              <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => window.location.reload()}
+                  className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 text-[14px] font-semibold text-white bg-[#2B4C7E] rounded-xl hover:bg-[#223D66]"
+                >
+                  Try Again
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWorkWithoutDb(true);
+                    setLoading(false);
+                    setActiveView('new');
+                  }}
+                  className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2.5 text-[14px] font-semibold text-slate-700 bg-white border border-slate-300 rounded-xl hover:bg-slate-50"
+                >
+                  Enter New Orders on This Device
+                </button>
+              </div>
+            </div>
+          ) : loading ? (
             <PageSkeleton view={activeView} />
           ) : (
             <>
               {activeView === 'new' && (
                 <NewOrderForm
+                  numberingReady={serverSeen || orders.length > 0}
                   existingOrders={orders}
                   onSave={handleCreateOrder}
                   onDirtyChange={setIsNewFormDirty}
@@ -917,10 +1046,10 @@ export default function App() {
                   onStatusChange={handleStatusChange}
                   savingStatusIds={savingStatusIds}
                   onEdit={setEditingOrder}
-                  onDelete={handleRequestDelete}
+                  deletedCount={deletedOrders.length}
+                  onOpenDeleted={() => setDeletedOpen(true)}
                   onNavigateNew={() => navigateTo('new')}
                   onOpenImport={() => setImportModalOpen(true)}
-                  onRequestLoadSample={handleRequestLoadSample}
                   onExported={(count) =>
                     notify({
                       mode: 'banner',
@@ -955,6 +1084,16 @@ export default function App() {
         existingOrders={orders}
         onClose={() => setEditingOrder(null)}
         onSave={handleEditSave}
+        onDelete={(o) => void handleDelete(o)}
+      />
+
+      <RecentlyDeletedDialog
+        isOpen={deletedOpen}
+        orders={deletedOrders}
+        keepDays={DELETED_KEEP_DAYS}
+        onClose={() => setDeletedOpen(false)}
+        onRestore={handleRestore}
+        onPurge={handleRequestPurge}
       />
 
       <CsvImportModal
@@ -980,7 +1119,14 @@ export default function App() {
 
       <ConfirmDialog dialog={confirmDialog} onClose={() => setConfirmDialog(null)} />
 
-      <NotificationDialog notification={notification} onClose={() => setNotification(null)} />
+      <NotificationDialog
+        notification={notification}
+        onClose={() => {
+          setNotification(null);
+          setBannerHeld(false);
+        }}
+        onHoldChange={setBannerHeld}
+      />
     </div>
   );
 }

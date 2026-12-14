@@ -154,7 +154,7 @@ export const OpenOrdersView: React.FC<OpenOrdersViewProps> = ({
         <div
           role="region"
           aria-label="Selected orders"
-          className="sticky top-2 z-10 bg-[#EEF3FA] border border-[#C9D7EC] rounded-2xl px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+          className="sticky top-[64px] lg:top-2 z-20 bg-[#EEF3FA] border border-[#C9D7EC] rounded-2xl px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
         >
           <span className="text-[15px] font-semibold text-[#223D66] tabular-nums" aria-live="polite">
             {selected.size} selected
@@ -179,15 +179,85 @@ export const OpenOrdersView: React.FC<OpenOrdersViewProps> = ({
         </div>
       )}
 
-      <div className="bg-white border border-slate-200/90 rounded-2xl overflow-hidden">
+      <div className="bg-white border border-slate-200/90 rounded-2xl overflow-clip">
         {visibleOrders.length === 0 ? (
           <div className="p-10 text-center text-slate-500 text-[15px]">
             No open orders with ended travel dates.
           </div>
         ) : (
-          <div className="overflow-x-auto">
+          <>
+          <ul className="md:hidden divide-y divide-slate-100" aria-label="Open travel orders">
+            {visibleOrders.map((order) => {
+              const ended = isTravelEnded(order.travelEndDate, today);
+              const daysPast = ended ? daysBetween(order.travelEndDate, today) : 0;
+              const ongoing = order.travelStartDate <= today && order.travelEndDate >= today;
+              const isSelected = selected.has(order.id);
+              return (
+                <li key={order.id} className={`p-4 ${isSelected ? 'bg-[#EEF3FA]' : ''}`}>
+                  <div className="flex items-start gap-3">
+                    <label className="-m-2 p-2 flex items-center justify-center min-w-[44px] min-h-[44px] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        onChange={() => toggleOne(order.id)}
+                        aria-label={`Select ${order.toNumber} ${order.name}`}
+                        className="w-5 h-5 accent-[#2B4C7E]"
+                      />
+                    </label>
+                    <div className="flex-1 min-w-0 space-y-1.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-semibold text-slate-800 break-words">{order.name}</div>
+                          <div className="text-[13px] text-slate-600">
+                            <span className="font-mono font-semibold text-slate-800">{order.toNumber}</span>
+                            {' · '}
+                            {order.classification}
+                          </div>
+                          <SyncChip state={order.syncState} />
+                        </div>
+                        <InlineStatusSelect
+                          status={order.status}
+                          ariaLabel={`Update status for ${order.toNumber}`}
+                          busy={savingStatusIds?.has(order.id)}
+                          onChange={(next) => void onStatusChange(order.id, next)}
+                        />
+                      </div>
+                      <div className="text-[14px] text-slate-700 tabular-nums">
+                        {formatTravelRange(order.travelStartDate, order.travelEndDate)}
+                        {ended ? (
+                          <span className="ml-2 text-[13px] font-semibold text-rose-800">
+                            Ended {daysPast}d ago
+                          </span>
+                        ) : ongoing ? (
+                          <span className="ml-2 text-[13px] font-semibold text-sky-800">Travelling now</span>
+                        ) : null}
+                      </div>
+                      <div className="text-[14px] text-slate-800">
+                        {splitDestinations(order.destination).map((d, i) => (
+                          <div key={i} className="break-words">
+                            {d}
+                          </div>
+                        ))}
+                      </div>
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => onEdit(order)}
+                          aria-label={`Edit ${order.toNumber} ${order.name}`}
+                          className="min-h-[44px] px-4 text-[14px] font-semibold text-[#2B4C7E] bg-[#EEF3FA] rounded-xl"
+                        >
+                          Edit
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+          <div className="hidden md:block overflow-x-auto xl:overflow-visible">
             <table className="w-full text-left border-collapse">
-              <thead>
+              <thead className="xl:sticky xl:top-0 xl:z-10">
                 <tr className="bg-[#F8F9FB] border-b border-slate-200 text-[13px] font-semibold text-slate-500">
                   <th className="py-3.5 pl-5 pr-1 w-10">
                     <input
@@ -199,13 +269,13 @@ export const OpenOrdersView: React.FC<OpenOrdersViewProps> = ({
                       className="w-4 h-4 accent-[#2B4C7E] cursor-pointer"
                     />
                   </th>
-                  <th className="py-3.5 px-4 whitespace-nowrap">Follow-Up</th>
-                  <th className="py-3.5 px-4 whitespace-nowrap">TO #</th>
-                  <th className="py-3.5 px-4 whitespace-nowrap">Traveller</th>
-                  <th className="py-3.5 px-4 whitespace-nowrap">Travel Dates</th>
-                  <th className="py-3.5 px-4 whitespace-nowrap">Destination</th>
-                  <th className="py-3.5 px-4 whitespace-nowrap">Status</th>
-                  <th className="py-3.5 px-5 text-right whitespace-nowrap">Action</th>
+                  <th className="py-3.5 px-3 whitespace-nowrap">Follow-Up</th>
+                  <th className="py-3.5 px-3 whitespace-nowrap">TO #</th>
+                  <th className="py-3.5 px-3 whitespace-nowrap">Traveller</th>
+                  <th className="py-3.5 px-3 whitespace-nowrap">Travel Dates</th>
+                  <th className="py-3.5 px-3 whitespace-nowrap">Destination</th>
+                  <th className="py-3.5 px-3 whitespace-nowrap">Status</th>
+                  <th className="py-3.5 px-4 text-right whitespace-nowrap">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-[15px]">
@@ -235,7 +305,7 @@ export const OpenOrdersView: React.FC<OpenOrdersViewProps> = ({
                           className="w-4 h-4 mt-1 accent-[#2B4C7E] cursor-pointer"
                         />
                       </td>
-                      <td className="py-3.5 px-4 whitespace-nowrap align-top">
+                      <td className="py-3.5 px-3 whitespace-nowrap align-top">
                         {ended ? (
                           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-100/80 text-rose-800 border border-rose-200 text-[13px] font-semibold tabular-nums">
                             <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
@@ -251,22 +321,22 @@ export const OpenOrdersView: React.FC<OpenOrdersViewProps> = ({
                           </span>
                         )}
                       </td>
-                      <td className="py-3.5 px-4 whitespace-nowrap align-top">
+                      <td className="py-3.5 px-3 whitespace-nowrap align-top">
                         <div className="font-mono tabular-nums font-semibold text-slate-800">
                           {order.toNumber}
                         </div>
                         <SyncChip state={order.syncState} />
-                        <div className="text-xs text-slate-400 mt-0.5">{order.classification}</div>
+                        <div className="text-xs text-slate-500 mt-0.5">{order.classification}</div>
                       </td>
-                      <td className="py-3.5 px-4 font-semibold text-slate-800 whitespace-nowrap align-top">
+                      <td className="py-3.5 px-3 font-semibold text-slate-800 align-top min-w-[140px] max-w-[200px] break-words">
                         {order.name}
                       </td>
-                      <td className="py-3.5 px-4 tabular-nums text-slate-700 whitespace-nowrap align-top">
+                      <td className="py-3.5 px-3 tabular-nums text-slate-700 align-top min-w-[110px]">
                         {formatTravelRange(order.travelStartDate, order.travelEndDate)}
                       </td>
-                      <td className="py-3.5 px-4 align-top max-w-[240px]">
+                      <td className="py-3.5 px-3 align-top min-w-[150px] max-w-[220px]">
                         {splitDestinations(order.destination).map((d, i) => (
-                          <div key={i} className="text-slate-800 truncate" title={d}>
+                          <div key={i} className="text-slate-800 break-words" title={d}>
                             {d}
                           </div>
                         ))}
@@ -276,7 +346,7 @@ export const OpenOrdersView: React.FC<OpenOrdersViewProps> = ({
                           </div>
                         )}
                       </td>
-                      <td className="py-3.5 px-4 whitespace-nowrap align-top">
+                      <td className="py-3.5 px-3 whitespace-nowrap align-top">
                         <InlineStatusSelect
                           status={order.status}
                           ariaLabel={`Update status for ${order.toNumber}`}
@@ -284,10 +354,11 @@ export const OpenOrdersView: React.FC<OpenOrdersViewProps> = ({
                           onChange={(next) => void onStatusChange(order.id, next)}
                         />
                       </td>
-                      <td className="py-3.5 px-5 text-right whitespace-nowrap align-top">
+                      <td className="py-3.5 px-4 text-right whitespace-nowrap align-top">
                         <button
                           type="button"
                           onClick={() => onEdit(order)}
+                          aria-label={`Edit ${order.toNumber} ${order.name}`}
                           className="px-2.5 py-1.5 text-[13px] font-semibold text-slate-600 hover:text-[#2B4C7E] hover:bg-white rounded-lg transition-colors"
                         >
                           Edit
@@ -299,6 +370,7 @@ export const OpenOrdersView: React.FC<OpenOrdersViewProps> = ({
               </tbody>
             </table>
           </div>
+          </>
         )}
       </div>
     </div>

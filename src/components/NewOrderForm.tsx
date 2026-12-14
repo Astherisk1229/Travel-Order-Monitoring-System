@@ -10,7 +10,14 @@ import {
   TravelOrderInput,
 } from '../types/travelOrder';
 import { formatTravelRange, getTodayISO } from '../utils/dates';
-import { generateNextToNumber, isValidToNumber } from '../utils/toNumber';
+import {
+  farAheadWarning,
+  generateNextToNumber,
+  getTwoDigitYear,
+  isValidToNumber,
+  nextAutoToNumber,
+} from '../utils/toNumber';
+import { useToCounter } from './useToCounter';
 import {
   buildTravellerSummaries,
   findExactTraveller,
@@ -31,6 +38,8 @@ import { STATUS_STYLES } from './StatusBadge';
 
 interface NewOrderFormProps {
   existingOrders: TravelOrder[];
+  /** False while the database has never answered: the next TO # is unknown. */
+  numberingReady?: boolean;
   onSave: (input: TravelOrderInput, addAnother: boolean, autoNumber: boolean) => Promise<void>;
   onDirtyChange?: (isDirty: boolean) => void;
 }
@@ -59,6 +68,7 @@ interface FormErrors {
 
 export const NewOrderForm: React.FC<NewOrderFormProps> = ({
   existingOrders,
+  numberingReady = true,
   onSave,
   onDirtyChange,
 }) => {
@@ -66,10 +76,16 @@ export const NewOrderForm: React.FC<NewOrderFormProps> = ({
 
   const [entryDate, setEntryDate] = useState<string>(getTodayISO);
   const [overrideToNumber, setOverrideToNumber] = useState<boolean>(false);
+  // The preview follows the shared counter (only auto numbers move it), so a
+  // mistyped manual number far ahead does not change the next auto number.
+  const entryYy = getTwoDigitYear(entryDate);
+  const counterLast = useToCounter(entryYy);
   const autoToNumber = useMemo(
-    () => generateNextToNumber(existingOrders, entryDate),
-    [existingOrders, entryDate]
+    () => nextAutoToNumber(existingOrders, entryDate, counterLast),
+    [existingOrders, entryDate, counterLast]
   );
+  // A typed number far above the last one needs a second Save to confirm.
+  const [farAheadConfirmed, setFarAheadConfirmed] = useState<string>('');
   const [manualToNumber, setManualToNumber] = useState<string>(autoToNumber);
 
   const [name, setName] = useState<string>('');
@@ -176,6 +192,15 @@ export const NewOrderForm: React.FC<NewOrderFormProps> = ({
       )
     ) {
       nextErrors.toNumber = `TO # ${effectiveToNumber} already exists.`;
+    } else if (overrideToNumber && effectiveToNumber.startsWith(`${entryYy}-`)) {
+      const reference =
+        counterLast ??
+        Number.parseInt(generateNextToNumber(existingOrders, entryDate).slice(3), 10) - 1;
+      const warning = farAheadWarning(effectiveToNumber, reference);
+      if (warning && farAheadConfirmed !== effectiveToNumber) {
+        nextErrors.toNumber = warning;
+        setFarAheadConfirmed(effectiveToNumber);
+      }
     }
 
     if (!entryDate) nextErrors.entryDate = 'Entry date is required.';
@@ -197,6 +222,7 @@ export const NewOrderForm: React.FC<NewOrderFormProps> = ({
 
   const resetForNext = () => {
     setOverrideToNumber(false);
+    setFarAheadConfirmed('');
     setName('');
     setTravelStartDate('');
     setTravelEndDate('');
@@ -277,7 +303,10 @@ export const NewOrderForm: React.FC<NewOrderFormProps> = ({
             </p>
           </div>
           <div className="text-sm text-slate-500 font-mono tabular-nums bg-[#F6F7F9] px-3 py-1.5 rounded-lg border border-slate-200/80">
-            Auto TO #: <span className="font-semibold text-slate-800">{effectiveToNumber}</span>
+            Auto TO #:{' '}
+            <span className="font-semibold text-slate-800">
+              {numberingReady || overrideToNumber ? effectiveToNumber : 'given when connected'}
+            </span>
           </div>
         </div>
 
@@ -291,8 +320,9 @@ export const NewOrderForm: React.FC<NewOrderFormProps> = ({
 
         <form
           onSubmit={(e) => {
+            // Enter saves and keeps the form open for the next order.
             e.preventDefault();
-            void submitForm(false);
+            void submitForm(true);
           }}
           onKeyDown={handleFormKeyDown}
           noValidate
@@ -336,13 +366,13 @@ export const NewOrderForm: React.FC<NewOrderFormProps> = ({
               <input
                 id="to-number-input"
                 type="text"
-                value={effectiveToNumber}
+                value={numberingReady || overrideToNumber ? effectiveToNumber : ''}
+                placeholder={numberingReady ? '26-0001' : 'Given when connected'}
                 readOnly={!overrideToNumber}
                 onChange={(e) => {
                   setManualToNumber(e.target.value);
                   if (errors.toNumber) setErrors((prev) => ({ ...prev, toNumber: undefined }));
                 }}
-                placeholder="26-0001"
                 className={`w-full min-h-[46px] px-4 py-2.5 text-[15px] font-mono tabular-nums border rounded-xl transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2B4C7E]/30 ${
                   overrideToNumber
                     ? 'bg-white border-slate-300 text-slate-800'
@@ -552,7 +582,7 @@ export const NewOrderForm: React.FC<NewOrderFormProps> = ({
                 </button>
               ) : (
                 <span className="text-xs text-slate-400">
-                  Keyboard: Alt+1/2/3 Classification · Alt+S Save · Alt+A Save &amp; Add Another
+                  Keyboard: Enter or Alt+A Save &amp; Add Another · Alt+S Save &amp; View List · Alt+1/2/3 Classification
                 </span>
               )}
             </div>
@@ -561,21 +591,21 @@ export const NewOrderForm: React.FC<NewOrderFormProps> = ({
               <button
                 type="button"
                 disabled={isSubmitting}
-                aria-busy={isSubmitting && submitMode === 'addAnother'}
-                onClick={() => void submitForm(true)}
+                aria-busy={isSubmitting && submitMode === 'viewList'}
+                onClick={() => void submitForm(false)}
                 className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 text-[14px] font-semibold text-[#2B4C7E] bg-[#EEF3FA] border border-[#D4E0F0] rounded-xl hover:bg-[#E2ECF8] transition-colors whitespace-nowrap shrink-0 disabled:opacity-80 disabled:cursor-wait"
               >
-                {showSaving && submitMode === 'addAnother' ? <Spinner /> : <Plus className="w-4 h-4" />}
-                {showSaving && submitMode === 'addAnother' ? 'Saving…' : <>Save &amp; Add Another</>}
+                {showSaving && submitMode === 'viewList' ? <Spinner /> : <Check className="w-4 h-4" />}
+                {showSaving && submitMode === 'viewList' ? 'Saving…' : <>Save &amp; View List</>}
               </button>
               <button
                 type="submit"
                 disabled={isSubmitting}
-                aria-busy={isSubmitting && submitMode === 'viewList'}
+                aria-busy={isSubmitting && submitMode === 'addAnother'}
                 className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 text-[14px] font-semibold text-white bg-[#2B4C7E] rounded-xl hover:bg-[#223D66] transition-colors whitespace-nowrap shrink-0 disabled:opacity-80 disabled:cursor-wait"
               >
-                {showSaving && submitMode === 'viewList' ? <Spinner /> : <Check className="w-4 h-4" />}
-                {showSaving && submitMode === 'viewList' ? 'Saving…' : <>Save &amp; View List</>}
+                {showSaving && submitMode === 'addAnother' ? <Spinner /> : <Plus className="w-4 h-4" />}
+                {showSaving && submitMode === 'addAnother' ? 'Saving…' : <>Save &amp; Add Another</>}
               </button>
             </div>
           </div>

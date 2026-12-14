@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useDialogFocus } from './useDialogFocus';
 import { AlertTriangle, CheckCircle2, FileSpreadsheet, Upload, X } from 'lucide-react';
 import {
   Classification,
@@ -23,11 +24,6 @@ interface CsvImportModalProps {
   ) => Promise<void>;
 }
 
-const SAMPLE_SHEET_CSV = `DATE,TO #,NAME,DATE OF TRAVEL,DESTINATION,REGULAR,SPLIT,VISTA,STATUS,REMARKS
-9/14/26,26-5342,Elena Mendoza,9/15-19/26,Cebu City,TRUE,FALSE,FALSE,Approved,Regional audit
-SPLIT,26-5343,Marco Villanueva,9/29-10/2/26,Davao City,FALSE,FALSE,FALSE,Pending,Split order test
-9/20/26,26-5344,Clarissa Bautista,10/5/26,Iloilo City,FALSE,FALSE,TRUE,Travelled,One-day meeting
-bad-date,26-5345,Rafael Navarro,TBA,Baguio City,FALSE,FALSE,FALSE,Pending,Example unparseable row`;
 
 export const CsvImportModal: React.FC<CsvImportModalProps> = ({
   isOpen,
@@ -43,6 +39,9 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
   const [progress, setProgress] = useState<ImportProgress | null>(null);
   // True from choosing a file until it has been read and checked.
   const [readingFile, setReadingFile] = useState(false);
+
+  const panelRef = useRef<HTMLDivElement>(null);
+  useDialogFocus(panelRef, isOpen);
 
   const resetState = () => {
     setReadingFile(false);
@@ -180,7 +179,7 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
       aria-modal="true"
       aria-labelledby="csv-import-title"
     >
-      <div className="bg-white border border-slate-200 rounded-2xl w-full max-w-4xl shadow-xl overflow-hidden my-auto max-h-[92vh] flex flex-col">
+      <div ref={panelRef} className="bg-white border border-slate-200 rounded-2xl w-full max-w-4xl shadow-xl overflow-hidden my-auto max-h-[92vh] flex flex-col">
         <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2.5">
             <FileSpreadsheet className="w-5 h-5 text-[#2B4C7E]" />
@@ -224,17 +223,6 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
               >
                 <Upload className="w-4 h-4" />
                 {fileName ? `Selected: ${fileName}` : 'Choose CSV File'}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setCsvText(SAMPLE_SHEET_CSV);
-                  setFileName('sample-sheet.csv');
-                  setFileNote('');
-                }}
-                className="min-h-[40px] px-3 py-2 text-sm font-semibold text-[#2B4C7E] hover:bg-[#EEF3FA] rounded-xl whitespace-nowrap"
-              >
-                Insert Sample CSV
               </button>
             </div>
           </div>

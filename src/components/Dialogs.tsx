@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { useDialogFocus } from './useDialogFocus';
 import { Spinner, useDelayedFlag } from './Loading';
 import { AlertTriangle, CheckCircle2, Info, X } from 'lucide-react';
 
@@ -21,6 +22,8 @@ interface ConfirmDialogProps {
 export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({ dialog, onClose }) => {
   const [busy, setBusy] = useState(false);
   const showBusy = useDelayedFlag(busy);
+  const panelRef = useRef<HTMLDivElement>(null);
+  useDialogFocus(panelRef, Boolean(dialog));
 
   // A new dialog starts idle.
   useEffect(() => {
@@ -64,7 +67,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({ dialog, onClose })
       aria-modal="true"
       aria-labelledby="confirm-dialog-title"
     >
-      <div className="bg-white border border-slate-200 rounded-2xl w-full max-w-md shadow-xl overflow-hidden">
+      <div ref={panelRef} className="bg-white border border-slate-200 rounded-2xl w-full max-w-md shadow-xl overflow-hidden">
         <div className="px-6 pt-5 pb-4 flex items-start justify-between gap-4">
           <div className="flex items-center gap-3">
             {tone === 'danger' || tone === 'warning' ? (
@@ -142,12 +145,17 @@ export interface NotificationDialogState {
 interface NotificationDialogProps {
   notification: NotificationDialogState | null;
   onClose: () => void;
+  /** Banner only: true while the pointer or focus is on it (pauses auto-close). */
+  onHoldChange?: (held: boolean) => void;
 }
 
 export const NotificationDialog: React.FC<NotificationDialogProps> = ({
   notification,
   onClose,
+  onHoldChange,
 }) => {
+  const panelRef = useRef<HTMLDivElement>(null);
+  useDialogFocus(panelRef, Boolean(notification && notification.mode === 'modal'));
   useEffect(() => {
     if (!notification || notification.mode !== 'modal') return;
     const onKey = (e: KeyboardEvent) => {
@@ -177,7 +185,7 @@ export const NotificationDialog: React.FC<NotificationDialogProps> = ({
         aria-modal="true"
         aria-labelledby="notification-dialog-title"
       >
-        <div className="bg-white border border-slate-200 rounded-2xl w-full max-w-md shadow-xl overflow-hidden">
+        <div ref={panelRef} className="bg-white border border-slate-200 rounded-2xl w-full max-w-md shadow-xl overflow-hidden">
           <div className="p-6 space-y-4">
             <div className="flex items-start gap-3.5">
               <div
@@ -239,6 +247,10 @@ export const NotificationDialog: React.FC<NotificationDialogProps> = ({
     <div
       role="status"
       aria-live="polite"
+      onMouseEnter={() => onHoldChange?.(true)}
+      onMouseLeave={() => onHoldChange?.(false)}
+      onFocus={() => onHoldChange?.(true)}
+      onBlur={() => onHoldChange?.(false)}
       className="fixed top-4 left-1/2 -translate-x-1/2 z-40 max-w-md w-[calc(100%-2.5rem)] bg-white border border-slate-200 rounded-2xl shadow-lg p-4 flex items-start gap-3"
     >
       <div
@@ -272,6 +284,9 @@ export const NotificationDialog: React.FC<NotificationDialogProps> = ({
             className="mt-2 text-[13px] font-semibold text-[#2B4C7E] hover:underline"
           >
             {notification.actionLabel}
+            {notification.actionLabel === 'Undo' && (
+              <span className="ml-1.5 font-normal text-slate-500">(Alt+Z)</span>
+            )}
           </button>
         )}
       </div>

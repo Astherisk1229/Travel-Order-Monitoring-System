@@ -63,7 +63,8 @@ service cloud.firestore {
         'status',
         'remarks',
         'createdAt',
-        'updatedAt'
+        'updatedAt',
+        'deletedAt'
       ])
       && isValidId(data.ownerId)
       && data.toNumber is string
@@ -85,7 +86,8 @@ service cloud.firestore {
       && data.remarks is string
       && data.remarks.size() <= 500
       && data.createdAt is timestamp
-      && data.updatedAt is timestamp;
+      && data.updatedAt is timestamp
+      && (!('deletedAt' in data) || data.deletedAt is timestamp);
     }
 
     // 3. Admins collection: no longer used (there is no sign-in).
@@ -154,6 +156,12 @@ service cloud.firestore {
           // Action 1: Inline status update
           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
           ||
+          // Action 3: Move to / restore from "Recently deleted"
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['deletedAt', 'updatedAt'])
+            && (!('deletedAt' in incoming()) || incoming().deletedAt == request.time)
+          )
+          ||
           // Action 2: Full travel order edit
           incoming().diff(existing()).affectedKeys().hasOnly([
             'toNumber',
@@ -169,7 +177,8 @@ service cloud.firestore {
           ])
         );
 
-      allow delete: if isValidId(orderId);
+      // Only orders already in "Recently deleted" can be removed for good.
+      allow delete: if isValidId(orderId) && ('deletedAt' in existing());
     }
   }
 }

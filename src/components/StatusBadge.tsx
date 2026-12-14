@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Spinner, useDelayedFlag } from './Loading';
 import { ORDER_STATUSES, OrderStatus } from '../types/travelOrder';
 
@@ -39,15 +39,51 @@ export const InlineStatusSelect: React.FC<InlineStatusSelectProps> = ({
   busy = false,
 }) => {
   const showBusy = useDelayedFlag(busy);
+  // With the keyboard, arrow keys only move the choice; Enter or leaving the
+  // field saves it (Escape puts it back). A mouse pick saves at once.
+  const [draft, setDraft] = useState<OrderStatus>(status);
+  const keyboardRef = useRef(false);
+  useEffect(() => setDraft(status), [status]);
+
+  const commit = (next: OrderStatus) => {
+    keyboardRef.current = false;
+    // Show the saved status until the new one arrives (or a confirm dialog
+    // such as "Mark as Cancelled?" is answered).
+    setDraft(status);
+    if (next !== status && !busy) onChange(next);
+  };
+
   return (
     <span className="relative inline-flex items-center">
       <select
-        value={status}
+        value={draft}
         aria-label={ariaLabel}
         aria-busy={busy}
-        disabled={busy}
-        onChange={(e) => onChange(e.target.value as OrderStatus)}
-        className={`min-h-[36px] px-2.5 py-1 rounded-lg border text-[13px] font-semibold cursor-pointer transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2B4C7E] disabled:cursor-wait disabled:opacity-70 ${STATUS_STYLES[status]}`}
+        aria-disabled={busy || undefined}
+        title="Arrow keys to choose, Enter to save"
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            commit(draft);
+          } else if (e.key === 'Escape' && draft !== status) {
+            e.preventDefault();
+            keyboardRef.current = false;
+            setDraft(status);
+          } else if (e.key !== 'Tab' && e.key !== 'Shift') {
+            keyboardRef.current = true;
+          }
+        }}
+        onMouseDown={() => {
+          keyboardRef.current = false;
+        }}
+        onBlur={() => commit(draft)}
+        onChange={(e) => {
+          if (busy) return;
+          const next = e.target.value as OrderStatus;
+          setDraft(next);
+          if (!keyboardRef.current) commit(next);
+        }}
+        className={`min-h-[36px] px-2.5 py-1 rounded-lg border text-[13px] font-semibold cursor-pointer transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2B4C7E] aria-disabled:cursor-wait aria-disabled:opacity-70 ${STATUS_STYLES[draft]}`}
       >
         {ORDER_STATUSES.map((s) => (
           <option key={s} value={s} className="bg-white text-slate-800 font-medium">
