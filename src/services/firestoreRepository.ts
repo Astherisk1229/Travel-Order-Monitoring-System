@@ -1,13 +1,14 @@
 import {
   collection,
   doc,
+  DocumentData,
+  DocumentSnapshot,
   getDoc,
   onSnapshot,
   query,
   runTransaction,
   serverTimestamp,
   Timestamp,
-  updateDoc,
   writeBatch,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
@@ -157,6 +158,7 @@ function formatToNumber(yy: string, seq: number): string {
 
 function rethrowAsFirestoreError(error: unknown, op: OperationType, path: string): never {
   if (error instanceof DuplicateToNumberError) throw error;
+  if (error instanceof OrderConflictError) throw error;
   if (error instanceof Error && error.name === 'ToNumberAllocationError') throw error;
   handleFirestoreError(error, op, path);
 }
@@ -196,11 +198,29 @@ function timestampToIso(value: unknown): string {
   return new Date().toISOString();
 }
 
-function createDocId(): string {
+export function createDocId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
   }
   return `to_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function snapshotToOrder(id: string, d: DocumentData): TravelOrder {
+  return {
+    id,
+    ownerId: typeof d.ownerId === 'string' ? d.ownerId : undefined,
+    toNumber: String(d.toNumber ?? ''),
+    entryDate: String(d.entryDate ?? ''),
+    name: String(d.name ?? ''),
+    travelStartDate: String(d.travelStartDate ?? ''),
+    travelEndDate: String(d.travelEndDate ?? ''),
+    destination: String(d.destination ?? ''),
+    classification: d.classification as Classification,
+    status: d.status as OrderStatus,
+    remarks: String(d.remarks ?? ''),
+    createdAt: timestampToIso(d.createdAt),
+    updatedAt: timestampToIso(d.updatedAt),
+  };
 }
 
 export function subscribeTravelOrders(
@@ -217,24 +237,7 @@ export function subscribeTravelOrders(
   return onSnapshot(
     q,
     (snapshot) => {
-      const items: TravelOrder[] = snapshot.docs.map((snap) => {
-        const d = snap.data();
-        return {
-          id: snap.id,
-          ownerId: typeof d.ownerId === 'string' ? d.ownerId : undefined,
-          toNumber: String(d.toNumber ?? ''),
-          entryDate: String(d.entryDate ?? ''),
-          name: String(d.name ?? ''),
-          travelStartDate: String(d.travelStartDate ?? ''),
-          travelEndDate: String(d.travelEndDate ?? ''),
-          destination: String(d.destination ?? ''),
-          classification: d.classification as Classification,
-          status: d.status as OrderStatus,
-          remarks: String(d.remarks ?? ''),
-          createdAt: timestampToIso(d.createdAt),
-          updatedAt: timestampToIso(d.updatedAt),
-        };
-      });
+      const items: TravelOrder[] = snapshot.docs.map((snap) => snapshotToOrder(snap.id, snap.data()));
 
       items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
       onData(items);
@@ -250,6 +253,8 @@ export function subscribeTravelOrders(
 }
 
 export interface CreateOrderOptions {
+  /** Use this document id (orders saved offline already have one). */
+  id?: string;
   /**
    * true: input.toNumber is only a preview. The real number is issued on the
    * server side (counter + lock in one transaction), so two people saving at
@@ -270,11 +275,17 @@ export async function createTravelOrderDoc(
   const clean = sanitizeAndValidateInput(input);
   const parts = splitToNumber(clean.toNumber);
   if (!parts) throw new Error(`Invalid TO Number "${clean.toNumber}". Expected format YY-NNNN.`);
-  const id = createDocId();
+  const id = options.id ?? createDocId();
   const orderRef = doc(db, COLLECTION_PATH, id);
 
   try {
     const toNumber = await withRaceRetry(() => runTransaction(db, async (tx) => {
+      // An order saved offline may already have reached the database on an
+      // earlier sync attempt: never create it twice.
+      if (options.id) {
+        const existing = await tx.get(orderRef);
+        if (existing.exists()) return String(existing.data().toNumber ?? clean.toNumber);
+      }
       const cRef = counterRef(parts.yy);
       const counterSnap = await tx.get(cRef);
       const last = counterSnap.exists() ? Number(counterSnap.data().last) || 0 : 0;
@@ -339,64 +350,98 @@ export async function createTravelOrderDoc(
   }
 }
 
+/** The order was changed on the server after the version this edit started from. */
+export class OrderConflictError extends Error {
+  constructor(public readonly serverOrder: TravelOrder | null) {
+    super(
+      serverOrder
+        ? 'Someone else changed this travel order while your change was waiting to sync.'
+        : 'Someone else deleted this travel order while your change was waiting to sync.'
+    );
+    this.name = 'OrderConflictError';
+  }
+}
+
+export interface WriteGuard {
+  /**
+   * The updatedAt of the version the change was made on. When set and the
+   * order on the server has a different one (or is gone), OrderConflictError
+   * is thrown instead of overwriting.
+   */
+  expectedUpdatedAt?: string;
+}
+
+/**
+ * Every write below is a transaction. Firestore transactions fail when the
+ * client is offline instead of being queued silently, so the caller can keep
+ * the change in its own offline queue and check it for conflicts later.
+ */
 export async function updateTravelOrderStatusDoc(
   id: string,
-  status: OrderStatus
+  status: OrderStatus,
+  guard: WriteGuard = {}
 ): Promise<void> {
   if (!ORDER_STATUSES.includes(status)) {
     throw new Error('Invalid status.');
   }
   const docRef = doc(db, COLLECTION_PATH, id);
   try {
-    await updateDoc(docRef, {
-      status,
-      updatedAt: serverTimestamp(),
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(docRef);
+      checkGuard(snap, guard);
+      if (!snap.exists()) {
+        throw new Error('This travel order was deleted by someone else.');
+      }
+      tx.update(docRef, { status, updatedAt: serverTimestamp() });
     });
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `${COLLECTION_PATH}/${id}`);
+    rethrowAsFirestoreError(error, OperationType.UPDATE, `${COLLECTION_PATH}/${id}`);
   }
+}
+
+function checkGuard(snap: DocumentSnapshot, guard: WriteGuard): void {
+  if (guard.expectedUpdatedAt === undefined) return;
+  if (!snap.exists()) throw new OrderConflictError(null);
+  const server = snapshotToOrder(snap.id, snap.data());
+  if (server.updatedAt !== guard.expectedUpdatedAt) throw new OrderConflictError(server);
 }
 
 export async function updateTravelOrderFullDoc(
   user: Actor,
   id: string,
   input: TravelOrderInput,
-  previousToNumber: string
+  guard: WriteGuard = {}
 ): Promise<void> {
   const clean = sanitizeAndValidateInput(input);
   const docRef = doc(db, COLLECTION_PATH, id);
 
   try {
-    if (clean.toNumber === previousToNumber.trim()) {
-      await updateDoc(docRef, {
-        ...clean,
-        updatedAt: serverTimestamp(),
-      });
-      return;
-    }
-
-    // TO # changed: reserve the new number and release the old one atomically.
-    const parts = splitToNumber(clean.toNumber);
     await withRaceRetry(() => runTransaction(db, async (tx) => {
       const orderSnap = await tx.get(docRef);
+      checkGuard(orderSnap, guard);
       if (!orderSnap.exists()) {
         throw new Error('This travel order was deleted by someone else. Your changes were not saved.');
       }
+      const previousToNumber = String(orderSnap.data().toNumber ?? '').trim();
+      if (clean.toNumber === previousToNumber) {
+        tx.update(docRef, { ...clean, updatedAt: serverTimestamp() });
+        return;
+      }
+
+      // TO # changed: reserve the new number and release the old one atomically.
+      const parts = splitToNumber(clean.toNumber);
       const newLock = await tx.get(lockRef(clean.toNumber));
       if (newLock.exists() && newLock.data().orderId !== id) {
         throw new DuplicateToNumberError([clean.toNumber]);
       }
-      const oldLock = previousToNumber ? await tx.get(lockRef(previousToNumber.trim())) : null;
+      const oldLock = previousToNumber ? await tx.get(lockRef(previousToNumber)) : null;
       const cRef = parts ? counterRef(parts.yy) : null;
       const counterSnap = cRef ? await tx.get(cRef) : null;
 
       if (!newLock.exists()) {
         tx.set(lockRef(clean.toNumber), { orderId: id, ownerId: user.uid });
       }
-      if (
-        oldLock?.exists() &&
-        oldLock.data().orderId === id
-      ) {
+      if (oldLock?.exists() && oldLock.data().orderId === id) {
         tx.delete(oldLock.ref);
       }
       if (cRef && parts) {
@@ -413,27 +458,39 @@ export async function updateTravelOrderFullDoc(
 export async function deleteTravelOrderDoc(
   user: Actor,
   id: string,
-  toNumber: string
+  guard: WriteGuard = {}
 ): Promise<void> {
+  void user;
   const docRef = doc(db, COLLECTION_PATH, id);
   try {
-    const batch = writeBatch(db);
-    batch.delete(docRef);
-    // Release the TO # so it can be typed in again manually. Auto-numbering
-    // never re-issues it, because the counter only moves forward.
-    if (toNumber) {
-      const lockSnap = await getDoc(lockRef(toNumber.trim()));
-      if (
-        lockSnap.exists() &&
-        lockSnap.data().orderId === id
-      ) {
-        batch.delete(lockSnap.ref);
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(docRef);
+      checkGuard(snap, guard);
+      if (!snap.exists()) return; // already gone
+      // Release the TO # so it can be typed in again manually. Auto-numbering
+      // never re-issues it, because the counter only moves forward.
+      const toNumber = String(snap.data().toNumber ?? '').trim();
+      const lockSnap = toNumber ? await tx.get(lockRef(toNumber)) : null;
+      if (lockSnap?.exists() && lockSnap.data().orderId === id) {
+        tx.delete(lockSnap.ref);
       }
-    }
-    await batch.commit();
+      tx.delete(docRef);
+    });
   } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, `${COLLECTION_PATH}/${id}`);
+    rethrowAsFirestoreError(error, OperationType.DELETE, `${COLLECTION_PATH}/${id}`);
   }
+}
+
+/** True when a write failed only because there is no connection. */
+export function isOfflineError(error: unknown): boolean {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return true;
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code: unknown }).code)
+      : '';
+  if (code === 'unavailable') return true;
+  const msg = error instanceof Error ? error.message : String(error);
+  return /client is offline|"code":"unavailable"|Could not reach Cloud Firestore backend/i.test(msg);
 }
 
 /** Returns which of the given TO numbers are already reserved in the database. */

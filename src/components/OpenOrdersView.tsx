@@ -9,6 +9,7 @@ import {
   isTravelEnded,
 } from '../utils/dates';
 import { InlineStatusSelect } from './StatusBadge';
+import { SyncChip } from './SyncPanel';
 import { splitDestinations } from '../utils/destinationList';
 
 interface OpenOrdersViewProps {
@@ -155,6 +156,7 @@ export const OpenOrdersView: React.FC<OpenOrdersViewProps> = ({
                         <div className="font-mono tabular-nums font-semibold text-slate-800">
                           {order.toNumber}
                         </div>
+                        <SyncChip state={order.syncState} />
                         <div className="text-xs text-slate-400 mt-0.5">{order.classification}</div>
                       </td>
                       <td className="py-3.5 px-4 font-semibold text-slate-800 whitespace-nowrap align-top">

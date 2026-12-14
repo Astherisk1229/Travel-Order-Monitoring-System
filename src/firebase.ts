@@ -2,12 +2,20 @@ import { initializeApp } from 'firebase/app';
 import {
   doc,
   getDocFromServer,
-  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+// Keep a copy of the orders on this device (IndexedDB) so the lists, calendar
+// and summary still load without internet. Shared by all open tabs.
+export const db = initializeFirestore(
+  app,
+  { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) },
+  firebaseConfig.firestoreDatabaseId
+);
 
 async function testConnection() {
   try {
@@ -19,7 +27,7 @@ async function testConnection() {
   }
 }
 
-void testConnection();
+if (typeof navigator === 'undefined' || navigator.onLine) void testConnection();
 
 export enum OperationType {
   CREATE = 'create',

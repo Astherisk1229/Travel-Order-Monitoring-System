@@ -40,7 +40,12 @@ export interface TravelOrder {
   remarks: string;
   createdAt: string; // ISO timestamp
   updatedAt: string; // ISO timestamp
+  /** Set when this order has a change saved on this device that is not in the database yet. */
+  syncState?: SyncState;
 }
+
+/** pending: waiting to sync. conflict / error: needs the user (see the sync panel). */
+export type SyncState = 'pending' | 'conflict' | 'error';
 
 export type TravelOrderInput = Omit<TravelOrder, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>;
 
