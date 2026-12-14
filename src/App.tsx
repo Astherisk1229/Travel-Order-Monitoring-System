@@ -161,15 +161,15 @@ export default function App() {
   const [bannerHeld, setBannerHeld] = useState(false);
   useEffect(() => {
     if (!notification || notification.mode === 'modal' || bannerHeld) return;
-    const delay = notification.actionLabel ? 20000 : 5000;
+    const delay = notification.actionLabel === 'Undo' ? 20000 : 5000;
     const timer = window.setTimeout(() => setNotification(null), delay);
     return () => window.clearTimeout(timer);
   }, [notification, bannerHeld]);
 
-  // Alt+Z runs the banner's action (Undo) from anywhere, so keyboard users
+  // Alt+Z runs a banner's Undo from anywhere, so keyboard users
   // don't have to find the banner.
   useEffect(() => {
-    if (!notification || notification.mode === 'modal' || !notification.onAction) return;
+    if (!notification || notification.mode === 'modal' || notification.actionLabel !== 'Undo' || !notification.onAction) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.altKey && e.key.toLowerCase() === 'z') {
         e.preventDefault();

@@ -394,7 +394,7 @@ export const OrdersTableView: React.FC<OrdersTableViewProps> = ({
             <table className="w-full text-left border-collapse">
               <thead className="xl:sticky xl:top-0 xl:z-10">
                 <tr className="bg-[#F8F9FB] border-b border-slate-200 text-[13px] font-semibold text-slate-600">
-                  <th className="py-3.5 px-5 whitespace-nowrap">
+                  <th className="py-3.5 px-4 whitespace-nowrap">
                     <button
                       type="button"
                       onClick={() => toggleSort('toNumber')}
@@ -404,7 +404,7 @@ export const OrdersTableView: React.FC<OrdersTableViewProps> = ({
                       {renderSortIcon('toNumber')}
                     </button>
                   </th>
-                  <th className="py-3.5 px-4 whitespace-nowrap">
+                  <th className="py-3.5 px-3 whitespace-nowrap">
                     <button
                       type="button"
                       onClick={() => toggleSort('name')}
@@ -414,7 +414,7 @@ export const OrdersTableView: React.FC<OrdersTableViewProps> = ({
                       {renderSortIcon('name')}
                     </button>
                   </th>
-                  <th className="py-3.5 px-4 whitespace-nowrap">
+                  <th className="py-3.5 px-3 whitespace-nowrap">
                     <button
                       type="button"
                       onClick={() => toggleSort('travelStartDate')}
@@ -424,7 +424,7 @@ export const OrdersTableView: React.FC<OrdersTableViewProps> = ({
                       {renderSortIcon('travelStartDate')}
                     </button>
                   </th>
-                  <th className="py-3.5 px-4 whitespace-nowrap">
+                  <th className="py-3.5 px-3 whitespace-nowrap">
                     <button
                       type="button"
                       onClick={() => toggleSort('destination')}
@@ -434,7 +434,7 @@ export const OrdersTableView: React.FC<OrdersTableViewProps> = ({
                       {renderSortIcon('destination')}
                     </button>
                   </th>
-                  <th className="py-3.5 px-4 whitespace-nowrap">
+                  <th className="py-3.5 px-3 whitespace-nowrap">
                     <button
                       type="button"
                       onClick={() => toggleSort('classification')}
@@ -444,7 +444,7 @@ export const OrdersTableView: React.FC<OrdersTableViewProps> = ({
                       {renderSortIcon('classification')}
                     </button>
                   </th>
-                  <th className="py-3.5 px-4 whitespace-nowrap">
+                  <th className="py-3.5 px-3 whitespace-nowrap">
                     <button
                       type="button"
                       onClick={() => toggleSort('status')}
@@ -454,13 +454,13 @@ export const OrdersTableView: React.FC<OrdersTableViewProps> = ({
                       {renderSortIcon('status')}
                     </button>
                   </th>
-                  <th className="py-3.5 px-5 text-right whitespace-nowrap">Actions</th>
+                  <th className="py-3.5 px-4 text-right whitespace-nowrap">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-[15px]">
                 {filteredAndSorted.map((order) => (
                   <tr key={order.id} className="hover:bg-[#F8FAFC] transition-colors">
-                    <td className="py-3.5 px-5 whitespace-nowrap align-top">
+                    <td className="py-3.5 px-4 whitespace-nowrap align-top">
                       <div className="font-mono tabular-nums font-semibold text-slate-800">
                         {order.toNumber}
                       </div>
@@ -469,13 +469,13 @@ export const OrdersTableView: React.FC<OrdersTableViewProps> = ({
                         Entered {formatShortDate(order.entryDate)}
                       </div>
                     </td>
-                    <td className="py-3.5 px-4 font-semibold text-slate-800 align-top min-w-[140px] max-w-[220px] break-words">
+                    <td className="py-3.5 px-3 font-semibold text-slate-800 align-top min-w-[140px] max-w-[200px] break-words">
                       {order.name}
                     </td>
-                    <td className="py-3.5 px-4 tabular-nums text-slate-700 whitespace-nowrap align-top">
+                    <td className="py-3.5 px-3 tabular-nums text-slate-700 align-top min-w-[110px]">
                       {formatTravelRange(order.travelStartDate, order.travelEndDate)}
                     </td>
-                    <td className="py-3.5 px-4 align-top min-w-[160px] max-w-[240px]">
+                    <td className="py-3.5 px-3 align-top min-w-[150px] max-w-[220px]">
                       {splitDestinations(order.destination).map((d, i) => (
                         <div key={i} className="text-slate-800 break-words" title={d}>
                           {d}
@@ -487,10 +487,10 @@ export const OrdersTableView: React.FC<OrdersTableViewProps> = ({
                         </div>
                       )}
                     </td>
-                    <td className="py-3.5 px-4 text-slate-600 whitespace-nowrap align-top">
+                    <td className="py-3.5 px-3 text-slate-600 whitespace-nowrap align-top">
                       {order.classification}
                     </td>
-                    <td className="py-3.5 px-4 whitespace-nowrap align-top">
+                    <td className="py-3.5 px-3 whitespace-nowrap align-top">
                       <InlineStatusSelect
                         status={order.status}
                         ariaLabel={`Status for ${order.toNumber}`}
@@ -498,7 +498,7 @@ export const OrdersTableView: React.FC<OrdersTableViewProps> = ({
                         onChange={(next) => void onStatusChange(order.id, next)}
                       />
                     </td>
-                    <td className="py-3.5 px-5 text-right whitespace-nowrap align-top">
+                    <td className="py-3.5 px-4 text-right whitespace-nowrap align-top">
                       <button
                         type="button"
                         onClick={() => onEdit(order)}

@@ -269,13 +269,13 @@ export const OpenOrdersView: React.FC<OpenOrdersViewProps> = ({
                       className="w-4 h-4 accent-[#2B4C7E] cursor-pointer"
                     />
                   </th>
-                  <th className="py-3.5 px-4 whitespace-nowrap">Follow-Up</th>
-                  <th className="py-3.5 px-4 whitespace-nowrap">TO #</th>
-                  <th className="py-3.5 px-4 whitespace-nowrap">Traveller</th>
-                  <th className="py-3.5 px-4 whitespace-nowrap">Travel Dates</th>
-                  <th className="py-3.5 px-4 whitespace-nowrap">Destination</th>
-                  <th className="py-3.5 px-4 whitespace-nowrap">Status</th>
-                  <th className="py-3.5 px-5 text-right whitespace-nowrap">Action</th>
+                  <th className="py-3.5 px-3 whitespace-nowrap">Follow-Up</th>
+                  <th className="py-3.5 px-3 whitespace-nowrap">TO #</th>
+                  <th className="py-3.5 px-3 whitespace-nowrap">Traveller</th>
+                  <th className="py-3.5 px-3 whitespace-nowrap">Travel Dates</th>
+                  <th className="py-3.5 px-3 whitespace-nowrap">Destination</th>
+                  <th className="py-3.5 px-3 whitespace-nowrap">Status</th>
+                  <th className="py-3.5 px-4 text-right whitespace-nowrap">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-[15px]">
@@ -305,7 +305,7 @@ export const OpenOrdersView: React.FC<OpenOrdersViewProps> = ({
                           className="w-4 h-4 mt-1 accent-[#2B4C7E] cursor-pointer"
                         />
                       </td>
-                      <td className="py-3.5 px-4 whitespace-nowrap align-top">
+                      <td className="py-3.5 px-3 whitespace-nowrap align-top">
                         {ended ? (
                           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-100/80 text-rose-800 border border-rose-200 text-[13px] font-semibold tabular-nums">
                             <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
@@ -321,20 +321,20 @@ export const OpenOrdersView: React.FC<OpenOrdersViewProps> = ({
                           </span>
                         )}
                       </td>
-                      <td className="py-3.5 px-4 whitespace-nowrap align-top">
+                      <td className="py-3.5 px-3 whitespace-nowrap align-top">
                         <div className="font-mono tabular-nums font-semibold text-slate-800">
                           {order.toNumber}
                         </div>
                         <SyncChip state={order.syncState} />
                         <div className="text-xs text-slate-500 mt-0.5">{order.classification}</div>
                       </td>
-                      <td className="py-3.5 px-4 font-semibold text-slate-800 align-top min-w-[140px] max-w-[220px] break-words">
+                      <td className="py-3.5 px-3 font-semibold text-slate-800 align-top min-w-[140px] max-w-[200px] break-words">
                         {order.name}
                       </td>
-                      <td className="py-3.5 px-4 tabular-nums text-slate-700 whitespace-nowrap align-top">
+                      <td className="py-3.5 px-3 tabular-nums text-slate-700 align-top min-w-[110px]">
                         {formatTravelRange(order.travelStartDate, order.travelEndDate)}
                       </td>
-                      <td className="py-3.5 px-4 align-top min-w-[160px] max-w-[240px]">
+                      <td className="py-3.5 px-3 align-top min-w-[150px] max-w-[220px]">
                         {splitDestinations(order.destination).map((d, i) => (
                           <div key={i} className="text-slate-800 break-words" title={d}>
                             {d}
@@ -346,7 +346,7 @@ export const OpenOrdersView: React.FC<OpenOrdersViewProps> = ({
                           </div>
                         )}
                       </td>
-                      <td className="py-3.5 px-4 whitespace-nowrap align-top">
+                      <td className="py-3.5 px-3 whitespace-nowrap align-top">
                         <InlineStatusSelect
                           status={order.status}
                           ariaLabel={`Update status for ${order.toNumber}`}
@@ -354,7 +354,7 @@ export const OpenOrdersView: React.FC<OpenOrdersViewProps> = ({
                           onChange={(next) => void onStatusChange(order.id, next)}
                         />
                       </td>
-                      <td className="py-3.5 px-5 text-right whitespace-nowrap align-top">
+                      <td className="py-3.5 px-4 text-right whitespace-nowrap align-top">
                         <button
                           type="button"
                           onClick={() => onEdit(order)}

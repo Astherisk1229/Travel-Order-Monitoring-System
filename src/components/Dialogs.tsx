@@ -284,7 +284,9 @@ export const NotificationDialog: React.FC<NotificationDialogProps> = ({
             className="mt-2 text-[13px] font-semibold text-[#2B4C7E] hover:underline"
           >
             {notification.actionLabel}
-            <span className="ml-1.5 font-normal text-slate-500">(Alt+Z)</span>
+            {notification.actionLabel === 'Undo' && (
+              <span className="ml-1.5 font-normal text-slate-500">(Alt+Z)</span>
+            )}
           </button>
         )}
       </div>
