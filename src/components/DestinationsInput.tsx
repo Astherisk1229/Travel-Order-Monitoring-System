@@ -12,6 +12,7 @@ interface DestinationsInputProps {
   placeholder?: string;
   required?: boolean;
   error?: string;
+  compact?: boolean;
 }
 
 /** One box per destination, with "Add another destination" below. */
@@ -24,6 +25,7 @@ export const DestinationsInput: React.FC<DestinationsInputProps> = ({
   placeholder,
   required,
   error,
+  compact = false,
 }) => {
   const rows = values.length > 0 ? values : [''];
   // The row that was just added gets the cursor.
@@ -50,7 +52,7 @@ export const DestinationsInput: React.FC<DestinationsInputProps> = ({
   const canAdd = !atLimit && rows[rows.length - 1].trim() !== '';
 
   return (
-    <div className="space-y-3">
+    <div className={compact ? 'space-y-3 lg:space-y-2' : 'space-y-3'}>
       {rows.map((value, index) => (
         <div key={index} className="flex items-start gap-2">
           <div className="flex-1 min-w-0">
@@ -65,6 +67,7 @@ export const DestinationsInput: React.FC<DestinationsInputProps> = ({
               required={required && index === 0}
               error={index === 0 ? error : undefined}
               autoFocus={focusIndex === index}
+              compact={compact}
             />
           </div>
           {rows.length > 1 && (
@@ -73,7 +76,7 @@ export const DestinationsInput: React.FC<DestinationsInputProps> = ({
               onClick={() => removeAt(index)}
               aria-label={`Remove destination ${index + 1}`}
               title="Remove this destination"
-              className="mt-[30px] p-3 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-xl shrink-0 transition-colors"
+              className={`${compact ? 'mt-7 lg:mt-6' : 'mt-[30px]'} p-3 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-xl shrink-0 transition-colors`}
             >
               <X className="w-4 h-4" />
             </button>

@@ -16,6 +16,14 @@
     -moz-osx-font-smoothing: grayscale;
   }
 
+  /* Keep a field that gets the cursor clear of the New Travel Order save bar
+     that stays at the bottom of the window (md and up). */
+  @media (min-width: 768px) {
+    html {
+      scroll-padding-bottom: 88px;
+    }
+  }
+
   h1, h2, h3, h4 {
     font-family: var(--font-display);
     letter-spacing: -0.015em;

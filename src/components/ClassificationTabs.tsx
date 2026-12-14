@@ -20,6 +20,7 @@ interface ClassificationTabsProps {
   onChange: (next: Classification) => void;
   hint?: string;
   className?: string;
+  compact?: boolean;
 }
 
 /** Regular / Split / Vista as one row of tabs instead of a dropdown. */
@@ -29,9 +30,13 @@ export const ClassificationTabs: React.FC<ClassificationTabsProps> = ({
   onChange,
   hint,
   className = '',
+  compact = false,
 }) => (
   <div className={className}>
-    <p id={labelId} className="text-[14px] font-semibold text-slate-700 mb-1.5">
+    <p
+      id={labelId}
+      className={`text-[14px] font-semibold text-slate-700 mb-1.5 ${compact ? 'lg:mb-1' : ''}`}
+    >
       Classification
       {hint && <span className="ml-2 text-xs font-normal text-slate-400">{hint}</span>}
     </p>
@@ -50,7 +55,9 @@ export const ClassificationTabs: React.FC<ClassificationTabsProps> = ({
             aria-checked={active}
             onClick={() => onChange(c)}
             title={`${c} (${CLASSIFICATION_HINTS[c]})`}
-            className={`min-h-[44px] px-3 py-2 rounded-lg text-[15px] font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2B4C7E]/40 ${
+            className={`px-3 rounded-lg text-[15px] ${
+              compact ? 'min-h-[44px] py-2 lg:min-h-[30px] lg:py-1 lg:text-[14px]' : 'min-h-[44px] py-2'
+            } font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2B4C7E]/40 ${
               active
                 ? 'bg-[#2B4C7E] text-white shadow-sm'
                 : 'text-slate-600 hover:bg-white hover:text-slate-900'
