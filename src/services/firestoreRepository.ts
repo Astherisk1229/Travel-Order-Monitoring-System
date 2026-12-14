@@ -1,5 +1,6 @@
 import {
   collection,
+  deleteField,
   doc,
   DocumentData,
   DocumentSnapshot,
@@ -9,6 +10,7 @@ import {
   runTransaction,
   serverTimestamp,
   Timestamp,
+  updateDoc,
   writeBatch,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
@@ -220,6 +222,7 @@ function snapshotToOrder(id: string, d: DocumentData): TravelOrder {
     remarks: String(d.remarks ?? ''),
     createdAt: timestampToIso(d.createdAt),
     updatedAt: timestampToIso(d.updatedAt),
+    ...(d.deletedAt ? { deletedAt: timestampToIso(d.deletedAt) } : {}),
   };
 }
 
@@ -491,6 +494,10 @@ export async function updateTravelOrderFullDoc(
   }
 }
 
+/**
+ * Moves an order to "Recently deleted": it disappears from every list and
+ * count, but keeps its TO # and can be restored for 30 days.
+ */
 export async function deleteTravelOrderDoc(
   user: Actor,
   id: string,
@@ -502,9 +509,40 @@ export async function deleteTravelOrderDoc(
     await runTransaction(db, async (tx) => {
       const snap = await tx.get(docRef);
       checkGuard(snap, guard);
-      if (!snap.exists()) return; // already gone
-      // Release the TO # so it can be typed in again manually. Auto-numbering
-      // never re-issues it, because the counter only moves forward.
+      if (!snap.exists() || snap.data().deletedAt) return; // already gone
+      tx.update(docRef, { deletedAt: serverTimestamp(), updatedAt: serverTimestamp() });
+    });
+  } catch (error) {
+    rethrowAsFirestoreError(error, OperationType.DELETE, `${COLLECTION_PATH}/${id}`);
+  }
+}
+
+/** Brings an order back from "Recently deleted". */
+export async function restoreTravelOrderDoc(id: string): Promise<void> {
+  const docRef = doc(db, COLLECTION_PATH, id);
+  try {
+    await updateDoc(docRef, { deletedAt: deleteField(), updatedAt: serverTimestamp() });
+  } catch (error) {
+    rethrowAsFirestoreError(error, OperationType.UPDATE, `${COLLECTION_PATH}/${id}`);
+  }
+}
+
+/** Number of days an order stays in "Recently deleted". */
+export const DELETED_KEEP_DAYS = 30;
+
+/**
+ * Removes a deleted order for good and frees its TO # so it can be typed in
+ * again manually. Auto-numbering never re-issues it.
+ */
+export async function purgeTravelOrderDoc(id: string): Promise<void> {
+  const docRef = doc(db, COLLECTION_PATH, id);
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(docRef);
+      if (!snap.exists()) return;
+      if (!snap.data().deletedAt) {
+        throw new Error('This travel order was restored by someone else, so it was not removed.');
+      }
       const toNumber = String(snap.data().toNumber ?? '').trim();
       const lockSnap = toNumber ? await tx.get(lockRef(toNumber)) : null;
       if (lockSnap?.exists() && lockSnap.data().orderId === id) {

@@ -3,6 +3,10 @@ import { RefObject, useEffect } from 'react';
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
+// Open dialogs, newest last. Only the newest one traps Tab, so a confirm
+// dialog opened on top of another dialog or panel works normally.
+const openStack: object[] = [];
+
 function focusableIn(container: HTMLElement): HTMLElement[] {
   return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
     (el) => el.offsetParent !== null || el === document.activeElement
@@ -24,6 +28,8 @@ export function useDialogFocus(
 ): void {
   useEffect(() => {
     if (!active) return;
+    const token = {};
+    openStack.push(token);
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
     const frame = requestAnimationFrame(() => {
@@ -41,7 +47,7 @@ export function useDialogFocus(
     });
 
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Tab') return;
+      if (e.key !== 'Tab' || openStack[openStack.length - 1] !== token) return;
       const container = containerRef.current;
       if (!container) return;
       const items = focusableIn(container);
@@ -65,6 +71,8 @@ export function useDialogFocus(
 
     return () => {
       cancelAnimationFrame(frame);
+      const at = openStack.indexOf(token);
+      if (at >= 0) openStack.splice(at, 1);
       document.removeEventListener('keydown', onKey, true);
       // Give React a moment to remove the dialog, then return focus.
       requestAnimationFrame(() => {

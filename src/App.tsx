@@ -16,13 +16,15 @@ import {
   TravelOrder,
   TravelOrderInput,
 } from './types/travelOrder';
-import { buildSampleTravelOrders } from './services/storage';
 import {
   SHARED_ACTOR,
   clearLegacyLocalOrders,
   createDocId,
   createTravelOrderDoc,
   deleteTravelOrderDoc,
+  DELETED_KEEP_DAYS,
+  purgeTravelOrderDoc,
+  restoreTravelOrderDoc,
   getTravelOrderInputProblem,
   importTravelOrdersBulk,
   isOfflineError,
@@ -55,6 +57,7 @@ import { OpenOrdersView } from './components/OpenOrdersView';
 import { TimelineView } from './components/TimelineView';
 import { SummaryView } from './components/SummaryView';
 import { EditOrderModal } from './components/EditOrderModal';
+import { RecentlyDeletedDialog } from './components/RecentlyDeletedDialog';
 import { CsvImportModal } from './components/CsvImportModal';
 import { PageSkeleton } from './components/Loading';
 import { useDialogFocus } from './components/useDialogFocus';
@@ -93,6 +96,9 @@ export default function App() {
   const user = SHARED_ACTOR;
 
   const [serverOrders, setOrders] = useState<TravelOrder[]>([]);
+  // Orders in "Recently deleted" (kept 30 days, then removed for good).
+  const [deletedOrders, setDeletedOrders] = useState<TravelOrder[]>([]);
+  const [deletedOpen, setDeletedOpen] = useState(false);
   // Changes saved on this device that are not in the database yet.
   const [queued, setQueued] = useState<QueuedChange[]>(() => getQueuedChanges());
   useEffect(() => subscribeQueue(setQueued), []);
@@ -187,7 +193,8 @@ export default function App() {
     const unsubscribe = subscribeTravelOrders(
       user,
       (items) => {
-        setOrders(items);
+        setOrders(items.filter((o) => !o.deletedAt));
+        setDeletedOrders(items.filter((o) => o.deletedAt));
         setLoading(false);
         if (!synced) {
           synced = true;
@@ -553,36 +560,86 @@ export default function App() {
     }
   };
 
-  const handleRequestDelete = (order: TravelOrder) => {
+  // Delete = move to "Recently deleted" (restorable for 30 days), with Undo.
+  const handleDelete = async (order: TravelOrder) => {
+    setEditingOrder(null);
+    try {
+      const result = await writeOrQueue(order, null, () => deleteTravelOrderDoc(user, order.id));
+      const queuedOnly = result === 'queued';
+      notify({
+        mode: 'banner',
+        tone: 'info',
+        title: `TO # ${order.toNumber} deleted`,
+        message: queuedOnly
+          ? `${order.name}. ${OFFLINE_NOTE}`
+          : `${order.name}. You can restore it from Recently Deleted for ${DELETED_KEEP_DAYS} days.`,
+        ...(queuedOnly
+          ? {}
+          : {
+              actionLabel: 'Undo',
+              onAction: () => {
+                void restoreTravelOrderDoc(order.id).catch((err) =>
+                  showActionError(err, 'Failed to restore the travel order.')
+                );
+              },
+            }),
+      });
+    } catch (err) {
+      showActionError(err, 'Failed to delete travel order.');
+    }
+  };
+
+  const handleRestore = async (order: TravelOrder) => {
+    try {
+      await restoreTravelOrderDoc(order.id);
+      notify({
+        mode: 'banner',
+        tone: 'success',
+        title: `TO # ${order.toNumber} restored`,
+        message: `${order.name} is back in All Orders.`,
+      });
+    } catch (err) {
+      showActionError(err, 'Failed to restore the travel order.');
+    }
+  };
+
+  const handleRequestPurge = (order: TravelOrder) => {
     setConfirmDialog({
-      title: 'Delete Travel Order?',
-      message: 'This will permanently remove the travel order from the database. This cannot be undone.',
-      detail: `${order.toNumber} · ${order.name} · ${order.destination} (${formatTravelRange(
-        order.travelStartDate,
-        order.travelEndDate
-      )})`,
-      confirmLabel: 'Yes, Delete Order',
-      cancelLabel: 'Keep Order',
+      title: 'Delete Forever?',
+      message: `This removes TO # ${order.toNumber} for good and frees its number. It cannot be restored afterwards.`,
+      detail: `${order.toNumber} · ${order.name} · ${order.destination}`,
+      confirmLabel: 'Delete Forever',
+      cancelLabel: 'Keep in Recently Deleted',
       tone: 'danger',
       onConfirm: async () => {
         try {
-          const result = await writeOrQueue(order, null, () =>
-            deleteTravelOrderDoc(user, order.id)
-          );
-          notify({
-            mode: 'banner',
-            tone: 'info',
-            title: 'Travel Order Deleted',
-            message: `Removed TO # ${order.toNumber} (${order.name}).${
-              result === 'queued' && order.syncState === undefined ? ` ${OFFLINE_NOTE}` : ''
-            }`,
-          });
+          await purgeTravelOrderDoc(order.id);
         } catch (err) {
-          showActionError(err, 'Failed to delete travel order.');
+          showActionError(err, 'Failed to delete the travel order.');
         }
       },
     });
   };
+
+  // Orders deleted more than 30 days ago are removed for good (once per visit).
+  const purgedRef = useRef(false);
+  useEffect(() => {
+    if (purgedRef.current || !online || deletedOrders.length === 0) return;
+    purgedRef.current = true;
+    const cutoff = Date.now() - DELETED_KEEP_DAYS * 86_400_000;
+    const expired = deletedOrders.filter(
+      (o) => o.deletedAt && new Date(o.deletedAt).getTime() < cutoff
+    );
+    void (async () => {
+      for (const o of expired) {
+        try {
+          await purgeTravelOrderDoc(o.id);
+        } catch (err) {
+          console.error('Could not remove an expired deleted order', err);
+        }
+      }
+    })();
+  }, [online, deletedOrders]);
 
   const handleImportBulk = async (
     inputs: TravelOrderInput[],
@@ -627,42 +684,6 @@ export default function App() {
     }
   };
 
-  const handleRequestLoadSample = () => {
-    setConfirmDialog({
-      title: 'Load Sample Travel Orders?',
-      message: 'This adds 6 example travel orders to your database so you can test searching, follow-ups, calendar, and summaries.',
-      confirmLabel: 'Load 6 Sample Orders',
-      cancelLabel: 'Cancel',
-      tone: 'primary',
-      onConfirm: async () => {
-        if (!navigator.onLine) {
-          showActionError(new Error('Loading sample orders needs an internet connection.'), '');
-          return;
-        }
-        try {
-          const sampleInputs = buildSampleTravelOrders();
-          const { imported: count, skippedTaken } = await importTravelOrdersBulk(user, sampleInputs);
-          if (count === 0 && skippedTaken.length > 0) {
-            notify({
-              mode: 'modal',
-              tone: 'info',
-              title: 'Sample Orders Already Loaded',
-              message: 'The sample travel orders are already in the database.',
-            });
-            return;
-          }
-          notify({
-            mode: 'modal',
-            tone: 'success',
-            title: 'Sample Orders Loaded',
-            message: `Added ${count} sample travel orders to your database.`,
-          });
-        } catch (err) {
-          showActionError(err, 'Failed to load sample orders.');
-        }
-      },
-    });
-  };
 
   const handleMigrateLegacyLocal = () => {
     const localRows = readLegacyLocalOrders();
@@ -953,10 +974,10 @@ export default function App() {
                   onStatusChange={handleStatusChange}
                   savingStatusIds={savingStatusIds}
                   onEdit={setEditingOrder}
-                  onDelete={handleRequestDelete}
+                  deletedCount={deletedOrders.length}
+                  onOpenDeleted={() => setDeletedOpen(true)}
                   onNavigateNew={() => navigateTo('new')}
                   onOpenImport={() => setImportModalOpen(true)}
-                  onRequestLoadSample={handleRequestLoadSample}
                   onExported={(count) =>
                     notify({
                       mode: 'banner',
@@ -991,6 +1012,16 @@ export default function App() {
         existingOrders={orders}
         onClose={() => setEditingOrder(null)}
         onSave={handleEditSave}
+        onDelete={(o) => void handleDelete(o)}
+      />
+
+      <RecentlyDeletedDialog
+        isOpen={deletedOpen}
+        orders={deletedOrders}
+        keepDays={DELETED_KEEP_DAYS}
+        onClose={() => setDeletedOpen(false)}
+        onRestore={handleRestore}
+        onPurge={handleRequestPurge}
       />
 
       <CsvImportModal

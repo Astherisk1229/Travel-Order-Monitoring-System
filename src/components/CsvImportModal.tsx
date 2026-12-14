@@ -24,11 +24,6 @@ interface CsvImportModalProps {
   ) => Promise<void>;
 }
 
-const SAMPLE_SHEET_CSV = `DATE,TO #,NAME,DATE OF TRAVEL,DESTINATION,REGULAR,SPLIT,VISTA,STATUS,REMARKS
-9/14/26,26-5342,Elena Mendoza,9/15-19/26,Cebu City,TRUE,FALSE,FALSE,Approved,Regional audit
-SPLIT,26-5343,Marco Villanueva,9/29-10/2/26,Davao City,FALSE,FALSE,FALSE,Pending,Split order test
-9/20/26,26-5344,Clarissa Bautista,10/5/26,Iloilo City,FALSE,FALSE,TRUE,Travelled,One-day meeting
-bad-date,26-5345,Rafael Navarro,TBA,Baguio City,FALSE,FALSE,FALSE,Pending,Example unparseable row`;
 
 export const CsvImportModal: React.FC<CsvImportModalProps> = ({
   isOpen,
@@ -228,17 +223,6 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
               >
                 <Upload className="w-4 h-4" />
                 {fileName ? `Selected: ${fileName}` : 'Choose CSV File'}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setCsvText(SAMPLE_SHEET_CSV);
-                  setFileName('sample-sheet.csv');
-                  setFileNote('');
-                }}
-                className="min-h-[40px] px-3 py-2 text-sm font-semibold text-[#2B4C7E] hover:bg-[#EEF3FA] rounded-xl whitespace-nowrap"
-              >
-                Insert Sample CSV
               </button>
             </div>
           </div>

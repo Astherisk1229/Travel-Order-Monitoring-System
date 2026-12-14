@@ -129,7 +129,8 @@ export const MonthYearPicker: React.FC<MonthYearPickerProps> = ({
                   type="button"
                   onClick={() => pick(key)}
                   aria-current={selected ? 'date' : undefined}
-                  aria-label={`${formatMonthLabel(key)}, ${count} ${count === 1 ? 'order' : 'orders'}`}
+                  aria-label={`${formatMonthLabel(key)}, ${count} ${count === 1 ? 'order starts' : 'orders start'} this month`}
+                  title="Orders whose travel starts in this month (all statuses)"
                   className={`flex flex-col items-center py-2 rounded-xl border text-sm transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2B4C7E] ${
                     selected
                       ? 'bg-[#2B4C7E] border-[#2B4C7E] text-white'

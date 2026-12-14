@@ -6,6 +6,7 @@ import {
   Download,
   Plus,
   Search,
+  Trash2,
   Upload,
   X,
 } from 'lucide-react';
@@ -31,10 +32,11 @@ interface OrdersTableViewProps {
   /** Orders whose status change is being saved. */
   savingStatusIds?: ReadonlySet<string>;
   onEdit: (order: TravelOrder) => void;
-  onDelete: (order: TravelOrder) => void;
   onNavigateNew: () => void;
   onOpenImport: () => void;
-  onRequestLoadSample: () => void;
+  /** Orders in "Recently deleted". */
+  deletedCount: number;
+  onOpenDeleted: () => void;
   onExported: (count: number) => void;
 }
 
@@ -48,41 +50,33 @@ export const OrdersTableView: React.FC<OrdersTableViewProps> = ({
   onStatusChange,
   savingStatusIds,
   onEdit,
-  onDelete,
   onNavigateNew,
   onOpenImport,
-  onRequestLoadSample,
+  deletedCount,
+  onOpenDeleted,
   onExported,
 }) => {
   const [filters, setFilters] = useState<OrderFilters>({
     search: '',
     month: '',
+    entryMonth: '',
     classification: 'ALL',
     status: 'ALL',
   });
   const [sortField, setSortField] = useState<SortField>('toNumber');
   const [sortDir, setSortDir] = useState<SortDirection>('desc');
 
-  const availableMonths = useMemo(() => {
+  // An order counts in the month its travel starts (same rule as the
+  // Calendar and the Monthly Summary). Entry month is a separate filter.
+  const travelMonths = useMemo(() => {
     const set = new Set<string>();
-    for (const o of orders) {
-      if (o.entryDate.length >= 7) set.add(o.entryDate.slice(0, 7));
-      // Every month the trip touches, so multi-month trips can be filtered.
-      if (o.travelStartDate.length >= 7 && o.travelEndDate.length >= 7) {
-        let [y, m] = o.travelStartDate.slice(0, 7).split('-').map(Number);
-        const endKey = o.travelEndDate.slice(0, 7);
-        for (let guard = 0; guard < 36; guard++) {
-          const key = `${y}-${String(m).padStart(2, '0')}`;
-          set.add(key);
-          if (key >= endKey) break;
-          m += 1;
-          if (m > 12) {
-            m = 1;
-            y += 1;
-          }
-        }
-      }
-    }
+    for (const o of orders) if (o.travelStartDate.length >= 7) set.add(o.travelStartDate.slice(0, 7));
+    return Array.from(set).sort((a, b) => b.localeCompare(a));
+  }, [orders]);
+
+  const entryMonths = useMemo(() => {
+    const set = new Set<string>();
+    for (const o of orders) if (o.entryDate.length >= 7) set.add(o.entryDate.slice(0, 7));
     return Array.from(set).sort((a, b) => b.localeCompare(a));
   }, [orders]);
 
@@ -98,15 +92,8 @@ export const OrdersTableView: React.FC<OrdersTableViewProps> = ({
           foldForSearch(o.remarks).includes(q);
         if (!matches) return false;
       }
-      if (filters.month) {
-        // Matches trips that start, end or are under way in the month,
-        // and orders entered in that month.
-        const travelsInMonth =
-          o.travelStartDate.slice(0, 7) <= filters.month &&
-          o.travelEndDate.slice(0, 7) >= filters.month;
-        const enteredInMonth = o.entryDate.startsWith(filters.month);
-        if (!travelsInMonth && !enteredInMonth) return false;
-      }
+      if (filters.month && !o.travelStartDate.startsWith(filters.month)) return false;
+      if (filters.entryMonth && !o.entryDate.startsWith(filters.entryMonth)) return false;
       if (filters.classification !== 'ALL' && o.classification !== filters.classification) {
         return false;
       }
@@ -138,6 +125,7 @@ export const OrdersTableView: React.FC<OrdersTableViewProps> = ({
   const hasActiveFilters =
     filters.search !== '' ||
     filters.month !== '' ||
+    filters.entryMonth !== '' ||
     filters.classification !== 'ALL' ||
     filters.status !== 'ALL';
 
@@ -145,6 +133,7 @@ export const OrdersTableView: React.FC<OrdersTableViewProps> = ({
     setFilters({
       search: '',
       month: '',
+      entryMonth: '',
       classification: 'ALL',
       status: 'ALL',
     });
@@ -163,7 +152,7 @@ export const OrdersTableView: React.FC<OrdersTableViewProps> = ({
       <div className="bg-white border border-slate-200/90 rounded-2xl p-10 text-center max-w-xl mx-auto mt-6">
         <h2 className="text-xl font-bold text-slate-800">No travel orders recorded yet</h2>
         <p className="text-[15px] text-slate-500 mt-2 leading-relaxed">
-          Create your first travel order, import rows from your Google Sheet CSV, or load sample records to preview the system.
+          Create your first travel order, or import rows from your Google Sheet CSV.
         </p>
         <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
           <button
@@ -182,13 +171,16 @@ export const OrdersTableView: React.FC<OrdersTableViewProps> = ({
             <Upload className="w-4 h-4" />
             Import CSV
           </button>
-          <button
-            type="button"
-            onClick={onRequestLoadSample}
-            className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2.5 text-[14px] font-semibold text-[#2B4C7E] hover:bg-[#EEF3FA] rounded-xl transition-colors whitespace-nowrap shrink-0"
-          >
-            Load Sample Orders
-          </button>
+          {deletedCount > 0 && (
+            <button
+              type="button"
+              onClick={onOpenDeleted}
+              className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2.5 text-[14px] font-semibold text-slate-700 hover:bg-slate-100 rounded-xl"
+            >
+              <Trash2 className="w-4 h-4" />
+              Recently Deleted ({deletedCount})
+            </button>
+          )}
         </div>
       </div>
     );
@@ -223,15 +215,30 @@ export const OrdersTableView: React.FC<OrdersTableViewProps> = ({
 
           <div className="flex flex-wrap items-center gap-2.5">
             <select
-              aria-label="Filter by month"
+              aria-label="Filter by travel month (month the trip starts)"
+              title="Orders whose travel starts in this month, as on the Calendar and Monthly Summary"
               value={filters.month}
               onChange={(e) => setFilters((prev) => ({ ...prev, month: e.target.value }))}
               className="min-h-[42px] px-3 py-2 text-[14px] bg-[#FAFBFD] border border-slate-200 rounded-xl text-slate-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2B4C7E]/30"
             >
-              <option value="">All Months</option>
-              {availableMonths.map((m) => (
+              <option value="">Any Travel Month</option>
+              {travelMonths.map((m) => (
                 <option key={m} value={m}>
-                  {formatMonthLabel(m)}
+                  Travel: {formatMonthLabel(m)}
+                </option>
+              ))}
+            </select>
+
+            <select
+              aria-label="Filter by entry month"
+              value={filters.entryMonth}
+              onChange={(e) => setFilters((prev) => ({ ...prev, entryMonth: e.target.value }))}
+              className="min-h-[42px] px-3 py-2 text-[14px] bg-[#FAFBFD] border border-slate-200 rounded-xl text-slate-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2B4C7E]/30"
+            >
+              <option value="">Any Entry Month</option>
+              {entryMonths.map((m) => (
+                <option key={m} value={m}>
+                  Entered: {formatMonthLabel(m)}
                 </option>
               ))}
             </select>
@@ -302,13 +309,23 @@ export const OrdersTableView: React.FC<OrdersTableViewProps> = ({
         </div>
       </div>
 
-      {/* Simplified Calm Table */}
-      <div className="bg-white border border-slate-200/90 rounded-2xl overflow-hidden">
+      {/* Simplified Calm Table (cards on phones) */}
+      <div className="bg-white border border-slate-200/90 rounded-2xl overflow-clip">
         <div className="px-5 py-3 border-b border-slate-100 flex items-center justify-between text-sm text-slate-500">
           <span className="tabular-nums">
             Showing <strong className="text-slate-800">{filteredAndSorted.length}</strong> of{' '}
             <strong className="text-slate-800">{orders.length}</strong> orders
           </span>
+          {deletedCount > 0 && (
+            <button
+              type="button"
+              onClick={onOpenDeleted}
+              className="inline-flex items-center gap-1.5 min-h-[36px] px-3 text-[13px] font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Recently Deleted ({deletedCount})
+            </button>
+          )}
         </div>
 
         {filteredAndSorted.length === 0 ? (
@@ -323,10 +340,60 @@ export const OrdersTableView: React.FC<OrdersTableViewProps> = ({
             </button>
           </div>
         ) : (
-          <div className="overflow-x-auto">
+          <>
+          <ul className="md:hidden divide-y divide-slate-100" aria-label="Travel orders">
+            {filteredAndSorted.map((order) => (
+              <li key={order.id} className="p-4 space-y-2">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="font-semibold text-slate-800 break-words">{order.name}</div>
+                    <div className="text-[13px] text-slate-600 tabular-nums mt-0.5">
+                      <span className="font-mono font-semibold text-slate-800">{order.toNumber}</span>
+                      {' · '}
+                      {order.classification}
+                    </div>
+                    <SyncChip state={order.syncState} />
+                  </div>
+                  <InlineStatusSelect
+                    status={order.status}
+                    ariaLabel={`Status for ${order.toNumber}`}
+                    busy={savingStatusIds?.has(order.id)}
+                    onChange={(next) => void onStatusChange(order.id, next)}
+                  />
+                </div>
+                <div className="text-[14px] text-slate-700 tabular-nums">
+                  {formatTravelRange(order.travelStartDate, order.travelEndDate)}
+                </div>
+                <div className="text-[14px] text-slate-800">
+                  {splitDestinations(order.destination).map((d, i) => (
+                    <div key={i} className="break-words">
+                      {d}
+                    </div>
+                  ))}
+                  {order.remarks && (
+                    <div className="text-[13px] text-slate-600 mt-0.5 break-words">{order.remarks}</div>
+                  )}
+                </div>
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-xs text-slate-500 tabular-nums">
+                    Entered {formatShortDate(order.entryDate)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onEdit(order)}
+                    aria-label={`Edit ${order.toNumber} ${order.name}`}
+                    className="min-h-[44px] px-4 text-[14px] font-semibold text-[#2B4C7E] bg-[#EEF3FA] rounded-xl"
+                  >
+                    Edit
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+          <div className="hidden md:block overflow-x-auto xl:overflow-visible">
             <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="bg-[#F8F9FB] border-b border-slate-200 text-[13px] font-semibold text-slate-500">
+              <thead className="xl:sticky xl:top-0 xl:z-10">
+                <tr className="bg-[#F8F9FB] border-b border-slate-200 text-[13px] font-semibold text-slate-600">
                   <th className="py-3.5 px-5 whitespace-nowrap">
                     <button
                       type="button"
@@ -398,19 +465,19 @@ export const OrdersTableView: React.FC<OrdersTableViewProps> = ({
                         {order.toNumber}
                       </div>
                       <SyncChip state={order.syncState} />
-                      <div className="text-xs text-slate-400 tabular-nums mt-0.5">
+                      <div className="text-xs text-slate-500 tabular-nums mt-0.5">
                         Entered {formatShortDate(order.entryDate)}
                       </div>
                     </td>
-                    <td className="py-3.5 px-4 font-semibold text-slate-800 whitespace-nowrap align-top">
+                    <td className="py-3.5 px-4 font-semibold text-slate-800 align-top min-w-[140px] max-w-[220px] break-words">
                       {order.name}
                     </td>
                     <td className="py-3.5 px-4 tabular-nums text-slate-700 whitespace-nowrap align-top">
                       {formatTravelRange(order.travelStartDate, order.travelEndDate)}
                     </td>
-                    <td className="py-3.5 px-4 align-top max-w-[260px]">
+                    <td className="py-3.5 px-4 align-top min-w-[160px] max-w-[240px]">
                       {splitDestinations(order.destination).map((d, i) => (
-                        <div key={i} className="text-slate-800 truncate" title={d}>
+                        <div key={i} className="text-slate-800 break-words" title={d}>
                           {d}
                         </div>
                       ))}
@@ -432,28 +499,21 @@ export const OrdersTableView: React.FC<OrdersTableViewProps> = ({
                       />
                     </td>
                     <td className="py-3.5 px-5 text-right whitespace-nowrap align-top">
-                      <div className="inline-flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => onEdit(order)}
-                          className="px-2.5 py-1.5 text-[13px] font-semibold text-slate-600 hover:text-[#2B4C7E] hover:bg-[#EEF3FA] rounded-lg transition-colors"
-                        >
-                          Edit
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onDelete(order)}
-                          className="px-2.5 py-1.5 text-[13px] font-semibold text-slate-500 hover:text-rose-700 hover:bg-rose-50 rounded-lg transition-colors"
-                        >
-                          Delete
-                        </button>
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onEdit(order)}
+                        aria-label={`Edit ${order.toNumber} ${order.name}`}
+                        className="px-3 py-1.5 text-[13px] font-semibold text-slate-600 hover:text-[#2B4C7E] hover:bg-[#EEF3FA] rounded-lg transition-colors"
+                      >
+                        Edit
+                      </button>
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
+          </>
         )}
       </div>
     </div>

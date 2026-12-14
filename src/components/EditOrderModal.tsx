@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useDialogFocus } from './useDialogFocus';
-import { Lock, Unlock, X } from 'lucide-react';
+import { Lock, Trash2, Unlock, X } from 'lucide-react';
 import { Spinner, useDelayedFlag } from './Loading';
 import {
   Classification,
@@ -32,6 +32,8 @@ interface EditOrderModalProps {
   existingOrders: TravelOrder[];
   onClose: () => void;
   onSave: (id: string, patch: Partial<TravelOrderInput>) => Promise<void>;
+  /** Moves the order to "Recently deleted" (it can be restored for 30 days). */
+  onDelete?: (order: TravelOrder) => void;
 }
 
 export const EditOrderModal: React.FC<EditOrderModalProps> = ({
@@ -39,6 +41,7 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
   existingOrders,
   onClose,
   onSave,
+  onDelete,
 }) => {
   const [overrideToNumber, setOverrideToNumber] = useState(false);
   const [toNumber, setToNumber] = useState('');
@@ -456,7 +459,18 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
               </div>
             </div>
           ) : (
-            <div className="pt-4 border-t border-slate-100 flex items-center justify-end gap-3">
+            <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center justify-end gap-3">
+              {onDelete && (
+                <button
+                  type="button"
+                  onClick={() => onDelete(order)}
+                  disabled={saving}
+                  className="mr-auto inline-flex items-center gap-1.5 min-h-[42px] px-3 py-2 text-[14px] font-semibold text-rose-700 hover:bg-rose-50 rounded-xl disabled:opacity-50"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  Delete Order
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onClose}
