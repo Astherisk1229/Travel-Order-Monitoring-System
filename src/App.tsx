@@ -31,6 +31,7 @@ import {
   subscribeTravelOrders,
   syncToNumberReservations,
   updateTravelOrderFullDoc,
+  updateTravelOrderStatusBulk,
   updateTravelOrderStatusDoc,
 } from './services/firestoreRepository';
 import type { ImportProgress } from './services/firestoreRepository';
@@ -429,6 +430,60 @@ export default function App() {
     }
 
     await applyStatusUpdate(id, nextStatus, target.status, target.toNumber);
+  };
+
+  /** Close many orders at once from Open Follow-Up (asks to confirm first). */
+  const handleBulkStatusChange = (ids: string[], nextStatus: OrderStatus): void => {
+    {
+      const targets = orders.filter((o) => ids.includes(o.id) && o.status !== nextStatus);
+      if (targets.length === 0) return;
+      if (!navigator.onLine) {
+        showActionError(
+          new Error('Changing many orders at once needs an internet connection. Try again when you are back online.'),
+          'Changing many orders at once needs an internet connection.'
+        );
+        return;
+      }
+      const count = targets.length;
+      const label = `${count} travel ${count === 1 ? 'order' : 'orders'}`;
+      setConfirmDialog({
+        title: `Mark ${label} as ${nextStatus}?`,
+        message: `This removes them from Open Follow-Up. You can undo it from the banner that appears next.`,
+        detail: targets
+          .slice(0, 3)
+          .map((o) => `${o.toNumber} · ${o.name}`)
+          .join('\n') + (count > 3 ? `\n…and ${count - 3} more` : ''),
+        confirmLabel: `Yes, Mark ${count} as ${nextStatus}`,
+        cancelLabel: 'Go Back',
+        tone: 'warning',
+        onConfirm: async () => {
+          // Remember each order's old status so Undo can put it back.
+          const previous = new Map<OrderStatus, string[]>();
+          for (const o of targets) {
+            previous.set(o.status, [...(previous.get(o.status) ?? []), o.id]);
+          }
+          try {
+            await updateTravelOrderStatusBulk(targets.map((o) => o.id), nextStatus);
+            notify({
+              mode: 'banner',
+              tone: 'success',
+              title: `${label} updated`,
+              message: `Marked as ${nextStatus}.`,
+              actionLabel: 'Undo',
+              onAction: () => {
+                void (async () => {
+                  for (const [status, groupIds] of previous) {
+                    await updateTravelOrderStatusBulk(groupIds, status);
+                  }
+                })().catch((err) => showActionError(err, 'Failed to undo the status change.'));
+              },
+            });
+          } catch (err) {
+            showActionError(err, 'Failed to update the selected orders.');
+          }
+        },
+      });
+    }
   };
 
   const handleEditSave = async (id: string, patch: Partial<TravelOrderInput>) => {
@@ -880,6 +935,7 @@ export default function App() {
                 <OpenOrdersView
                   orders={orders}
                   onStatusChange={handleStatusChange}
+                  onBulkStatusChange={handleBulkStatusChange}
                   savingStatusIds={savingStatusIds}
                   onEdit={setEditingOrder}
                 />

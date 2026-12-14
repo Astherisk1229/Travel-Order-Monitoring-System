@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2 } from 'lucide-react';
 import { OrderStatus, TravelOrder } from '../types/travelOrder';
 import {
@@ -15,6 +15,8 @@ import { splitDestinations } from '../utils/destinationList';
 interface OpenOrdersViewProps {
   orders: TravelOrder[];
   onStatusChange: (id: string, status: OrderStatus) => Promise<void>;
+  /** Sets one status on all the given orders (asks to confirm first). */
+  onBulkStatusChange: (ids: string[], status: OrderStatus) => void;
   /** Orders whose status change is being saved. */
   savingStatusIds?: ReadonlySet<string>;
   onEdit: (order: TravelOrder) => void;
@@ -23,6 +25,7 @@ interface OpenOrdersViewProps {
 export const OpenOrdersView: React.FC<OpenOrdersViewProps> = ({
   orders,
   onStatusChange,
+  onBulkStatusChange,
   savingStatusIds,
   onEdit,
 }) => {
@@ -54,6 +57,47 @@ export const OpenOrdersView: React.FC<OpenOrdersViewProps> = ({
     [openOrders, onlyEnded, today]
   );
 
+  // Ticked rows. Orders that leave this list (closed, deleted) drop out.
+  const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
+  useEffect(() => {
+    setSelected((prev) => {
+      const openIds = new Set(openOrders.map((o) => o.id));
+      const next = new Set([...prev].filter((id) => openIds.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [openOrders]);
+
+  const visibleSelectedCount = visibleOrders.filter((o) => selected.has(o.id)).length;
+  const allVisibleSelected = visibleOrders.length > 0 && visibleSelectedCount === visibleOrders.length;
+  const someVisibleSelected = visibleSelectedCount > 0 && !allVisibleSelected;
+
+  const selectAllRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (selectAllRef.current) selectAllRef.current.indeterminate = someVisibleSelected;
+  }, [someVisibleSelected]);
+
+  const toggleOne = (id: string) =>
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+
+  const toggleAllVisible = () =>
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (allVisibleSelected) visibleOrders.forEach((o) => next.delete(o.id));
+      else visibleOrders.forEach((o) => next.add(o.id));
+      return next;
+    });
+
+  // Switching between All Open and Ended keeps only what is still shown.
+  const showOnlyEnded = (value: boolean) => {
+    setOnlyEnded(value);
+    setSelected(new Set());
+  };
+
   if (openOrders.length === 0) {
     return (
       <div className="bg-white border border-slate-200/90 rounded-2xl p-10 text-center max-w-xl mx-auto mt-6">
@@ -83,7 +127,7 @@ export const OpenOrdersView: React.FC<OpenOrdersViewProps> = ({
         <div className="inline-flex items-center p-1 bg-[#F3F5F8] rounded-xl self-start sm:self-auto">
           <button
             type="button"
-            onClick={() => setOnlyEnded(false)}
+            onClick={() => showOnlyEnded(false)}
             className={`px-3.5 py-1.5 text-[14px] font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
               !onlyEnded
                 ? 'bg-white text-slate-800 shadow-xs'
@@ -94,7 +138,7 @@ export const OpenOrdersView: React.FC<OpenOrdersViewProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => setOnlyEnded(true)}
+            onClick={() => showOnlyEnded(true)}
             className={`px-3.5 py-1.5 text-[14px] font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
               onlyEnded
                 ? 'bg-white text-rose-700 shadow-xs'
@@ -106,6 +150,35 @@ export const OpenOrdersView: React.FC<OpenOrdersViewProps> = ({
         </div>
       </div>
 
+      {selected.size > 0 && (
+        <div
+          role="region"
+          aria-label="Selected orders"
+          className="sticky top-2 z-10 bg-[#EEF3FA] border border-[#C9D7EC] rounded-2xl px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+        >
+          <span className="text-[15px] font-semibold text-[#223D66] tabular-nums" aria-live="polite">
+            {selected.size} selected
+          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setSelected(new Set())}
+              className="min-h-[40px] px-3 py-2 text-sm font-semibold text-slate-600 hover:bg-white rounded-xl"
+            >
+              Clear Selection
+            </button>
+            <button
+              type="button"
+              onClick={() => onBulkStatusChange([...selected], OrderStatus.ReportSubmitted)}
+              className="inline-flex items-center gap-2 min-h-[40px] px-4 py-2 text-sm font-semibold text-white bg-[#2B4C7E] hover:bg-[#223D66] rounded-xl"
+            >
+              <CheckCircle2 className="w-4 h-4" />
+              Mark as Report Submitted
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="bg-white border border-slate-200/90 rounded-2xl overflow-hidden">
         {visibleOrders.length === 0 ? (
           <div className="p-10 text-center text-slate-500 text-[15px]">
@@ -116,7 +189,17 @@ export const OpenOrdersView: React.FC<OpenOrdersViewProps> = ({
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="bg-[#F8F9FB] border-b border-slate-200 text-[13px] font-semibold text-slate-500">
-                  <th className="py-3.5 px-5 whitespace-nowrap">Follow-Up</th>
+                  <th className="py-3.5 pl-5 pr-1 w-10">
+                    <input
+                      ref={selectAllRef}
+                      type="checkbox"
+                      checked={allVisibleSelected}
+                      onChange={toggleAllVisible}
+                      aria-label={`Select all ${visibleOrders.length} orders shown`}
+                      className="w-4 h-4 accent-[#2B4C7E] cursor-pointer"
+                    />
+                  </th>
+                  <th className="py-3.5 px-4 whitespace-nowrap">Follow-Up</th>
                   <th className="py-3.5 px-4 whitespace-nowrap">TO #</th>
                   <th className="py-3.5 px-4 whitespace-nowrap">Traveller</th>
                   <th className="py-3.5 px-4 whitespace-nowrap">Travel Dates</th>
@@ -136,10 +219,23 @@ export const OpenOrdersView: React.FC<OpenOrdersViewProps> = ({
                     <tr
                       key={order.id}
                       className={`transition-colors ${
-                        ended ? 'bg-rose-50/45 hover:bg-rose-50/75' : 'hover:bg-[#F8FAFC]'
+                        selected.has(order.id)
+                          ? 'bg-[#EEF3FA]'
+                          : ended
+                          ? 'bg-rose-50/45 hover:bg-rose-50/75'
+                          : 'hover:bg-[#F8FAFC]'
                       }`}
                     >
-                      <td className="py-3.5 px-5 whitespace-nowrap align-top">
+                      <td className="py-3.5 pl-5 pr-1 align-top">
+                        <input
+                          type="checkbox"
+                          checked={selected.has(order.id)}
+                          onChange={() => toggleOne(order.id)}
+                          aria-label={`Select ${order.toNumber} ${order.name}`}
+                          className="w-4 h-4 mt-1 accent-[#2B4C7E] cursor-pointer"
+                        />
+                      </td>
+                      <td className="py-3.5 px-4 whitespace-nowrap align-top">
                         {ended ? (
                           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-100/80 text-rose-800 border border-rose-200 text-[13px] font-semibold tabular-nums">
                             <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
