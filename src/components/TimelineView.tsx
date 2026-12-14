@@ -1,13 +1,16 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { OrderStatus, TravelOrder } from '../types/travelOrder';
 import {
   formatMonthLabel,
+  formatShortDate,
   formatTravelRange,
   getMonthDays,
   getTodayISO,
 } from '../utils/dates';
 import { StatusBadge } from './StatusBadge';
+import { MonthYearPicker } from './MonthYearPicker';
+import { CalendarDayPanel } from './CalendarDayPanel';
 
 interface TimelineViewProps {
   orders: TravelOrder[];
@@ -15,6 +18,27 @@ interface TimelineViewProps {
 }
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+/** Chips shown in a day cell before "+N more". */
+const CHIPS_PER_DAY = 3;
+
+function addDays(iso: string, delta: number): string {
+  const [y, m, d] = iso.split('-').map(Number);
+  const dt = new Date(y, m - 1, d + delta);
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+}
+
+/** Orders on one day: trips that start that day first, then by name. */
+function ordersOnDay(orders: TravelOrder[], dayIso: string): TravelOrder[] {
+  return orders
+    .filter((o) => o.travelStartDate <= dayIso && o.travelEndDate >= dayIso)
+    .sort((a, b) => {
+      const aStarts = a.travelStartDate === dayIso ? 0 : 1;
+      const bStarts = b.travelStartDate === dayIso ? 0 : 1;
+      if (aStarts !== bStarts) return aStarts - bStarts;
+      return a.name.localeCompare(b.name);
+    });
+}
 
 const CHIP_COLORS: Record<OrderStatus, string> = {
   [OrderStatus.Pending]: 'bg-amber-50 text-amber-900 border-amber-200 hover:bg-amber-100/80',
@@ -29,6 +53,8 @@ export const TimelineView: React.FC<TimelineViewProps> = ({ orders, onEdit }) =>
   const [yearMonth, setYearMonth] = useState<string>(() => todayIso.slice(0, 7));
   const [viewMode, setViewMode] = useState<'calendar' | 'list'>('calendar');
   const [showCancelled, setShowCancelled] = useState(false);
+  /** Day open in the side panel, YYYY-MM-DD. */
+  const [selectedDay, setSelectedDay] = useState<string | null>(null);
 
   const [year, monthNum] = yearMonth.split('-').map(Number);
   const days = useMemo(() => getMonthDays(year, monthNum - 1), [year, monthNum]);
@@ -52,6 +78,34 @@ export const TimelineView: React.FC<TimelineViewProps> = ({ orders, onEdit }) =>
     [orders, todayIso]
   );
 
+  const visibleOrders = useMemo(
+    () => (showCancelled ? orders : orders.filter((o) => o.status !== OrderStatus.Cancelled)),
+    [orders, showCancelled]
+  );
+
+  /** Orders per month (YYYY-MM). A trip that crosses months counts in each. */
+  const monthCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const o of visibleOrders) {
+      const start = o.travelStartDate?.slice(0, 7);
+      const end = (o.travelEndDate || o.travelStartDate)?.slice(0, 7);
+      if (!/^\d{4}-\d{2}$/.test(start ?? '') || !/^\d{4}-\d{2}$/.test(end ?? '') || end < start) continue;
+      let [y, m] = start.split('-').map(Number);
+      // Guard against bad data producing a huge loop.
+      for (let i = 0; i < 120; i++) {
+        const key = `${y}-${String(m).padStart(2, '0')}`;
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+        if (key === end) break;
+        m += 1;
+        if (m > 12) {
+          m = 1;
+          y += 1;
+        }
+      }
+    }
+    return counts;
+  }, [visibleOrders]);
+
   const monthOrders = useMemo(() => {
     return orders
       .filter((o) => {
@@ -64,6 +118,27 @@ export const TimelineView: React.FC<TimelineViewProps> = ({ orders, onEdit }) =>
         return a.name.localeCompare(b.name);
       });
   }, [orders, showCancelled, monthStart, monthEnd]);
+
+  const dayOrdersMap = useMemo(() => {
+    const map = new Map<string, TravelOrder[]>();
+    for (const dayIso of days) map.set(dayIso, ordersOnDay(monthOrders, dayIso));
+    return map;
+  }, [days, monthOrders]);
+
+  const selectedDayOrders = useMemo(
+    () => (selectedDay ? ordersOnDay(visibleOrders, selectedDay) : []),
+    [selectedDay, visibleOrders]
+  );
+
+  const closeDayPanel = useCallback(() => setSelectedDay(null), []);
+
+  const shiftSelectedDay = (delta: number) => {
+    if (!selectedDay) return;
+    const next = addDays(selectedDay, delta);
+    setSelectedDay(next);
+    // Keep the calendar on the month of the day being looked at.
+    if (next.slice(0, 7) !== yearMonth) setYearMonth(next.slice(0, 7));
+  };
 
   const calendarCells = useMemo(() => {
     const blanks = Array.from({ length: firstDayOfWeek }, () => null as string | null);
@@ -113,7 +188,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({ orders, onEdit }) =>
 
       {/* Controls */}
       <div className="bg-white border border-slate-200/90 rounded-2xl p-4 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => shiftMonth(-1)}
@@ -122,9 +197,12 @@ export const TimelineView: React.FC<TimelineViewProps> = ({ orders, onEdit }) =>
           >
             <ChevronLeft className="w-4 h-4" />
           </button>
-          <h3 className="text-lg font-bold text-slate-800 min-w-[180px] text-center">
-            {formatMonthLabel(yearMonth)}
-          </h3>
+          <MonthYearPicker
+            value={yearMonth}
+            currentMonth={todayIso.slice(0, 7)}
+            onChange={setYearMonth}
+            monthCounts={monthCounts}
+          />
           <button
             type="button"
             onClick={() => shiftMonth(1)}
@@ -136,7 +214,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({ orders, onEdit }) =>
           <button
             type="button"
             onClick={() => setYearMonth(todayIso.slice(0, 7))}
-            className="ml-2 px-3.5 py-1.5 text-sm font-semibold text-[#2B4C7E] bg-[#EEF3FA] border border-[#D4E0F0] rounded-xl hover:bg-[#E2ECF8] whitespace-nowrap shrink-0"
+            className="sm:ml-2 px-3.5 py-1.5 text-sm font-semibold text-[#2B4C7E] bg-[#EEF3FA] border border-[#D4E0F0] rounded-xl hover:bg-[#E2ECF8] whitespace-nowrap shrink-0"
           >
             Current Month
           </button>
@@ -197,46 +275,82 @@ export const TimelineView: React.FC<TimelineViewProps> = ({ orders, onEdit }) =>
           <div className="grid grid-cols-7 divide-x divide-y divide-slate-100">
             {calendarCells.map((dayIso, index) => {
               if (!dayIso) {
-                return <div key={`blank-${index}`} className="min-h-[116px] bg-[#FAFBFD]" />;
+                return <div key={`blank-${index}`} className="min-h-[72px] sm:min-h-[132px] bg-[#FAFBFD]" />;
               }
 
               const dayNum = Number(dayIso.slice(8, 10));
               const isToday = dayIso === todayIso;
-              const dayOrders = monthOrders.filter(
-                (o) => o.travelStartDate <= dayIso && o.travelEndDate >= dayIso
-              );
+              const dayOrders = dayOrdersMap.get(dayIso) ?? [];
+              const shown = dayOrders.slice(0, CHIPS_PER_DAY);
+              const hidden = dayOrders.length - shown.length;
+              const dayLabel = `${formatShortDate(dayIso)}, ${dayOrders.length} ${
+                dayOrders.length === 1 ? 'order' : 'orders'
+              }`;
 
               return (
                 <div
                   key={dayIso}
-                  className={`min-h-[116px] p-2 flex flex-col gap-1.5 ${
-                    isToday ? 'bg-[#F2F6FC]' : 'bg-white'
-                  }`}
+                  onClick={() => setSelectedDay(dayIso)}
+                  className={`min-h-[72px] sm:min-h-[132px] p-1.5 sm:p-2 flex flex-col gap-1 cursor-pointer transition-colors ${
+                    isToday ? 'bg-[#F2F6FC] hover:bg-[#E9F0FA]' : 'bg-white hover:bg-[#FAFBFD]'
+                  } ${selectedDay === dayIso ? 'ring-2 ring-inset ring-[#2B4C7E]' : ''}`}
                 >
-                  <div className="flex items-center justify-between">
-                    <span
-                      className={`text-xs font-mono tabular-nums px-1.5 py-0.5 rounded-md ${
+                  <div className="flex flex-col items-start sm:flex-row sm:items-center sm:justify-between gap-0.5 sm:gap-1">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSelectedDay(dayIso);
+                      }}
+                      aria-label={`Open ${dayLabel}`}
+                      className={`text-xs font-mono tabular-nums px-1.5 py-0.5 rounded-md hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2B4C7E] ${
                         isToday
                           ? 'bg-[#2B4C7E] text-white font-bold'
                           : 'text-slate-500 font-semibold'
                       }`}
                     >
                       {dayNum}
-                    </span>
+                    </button>
+                    {dayOrders.length > 0 && (
+                      <span
+                        aria-hidden="true"
+                        className="min-w-[22px] text-center text-[11px] font-bold tabular-nums px-1 sm:px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-600"
+                      >
+                        {dayOrders.length}
+                      </span>
+                    )}
                   </div>
 
-                  <div className="space-y-1 overflow-y-auto max-h-[84px]">
-                    {dayOrders.map((o) => (
+                  <div className="hidden sm:flex flex-col gap-1">
+                    {shown.map((o) => (
                       <button
                         key={o.id}
                         type="button"
-                        onClick={() => onEdit(o)}
-                        title={`${o.name} (${o.toNumber}) — ${o.destination} (${o.status}). Click to edit.`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onEdit(o);
+                        }}
+                        title={`${o.name} (${o.toNumber}) — ${o.destination} · ${formatTravelRange(
+                          o.travelStartDate,
+                          o.travelEndDate
+                        )} (${o.status}). Click to edit.`}
                         className={`w-full text-left px-2 py-1 rounded-md border text-xs font-medium truncate transition-colors ${CHIP_COLORS[o.status]}`}
                       >
-                        {o.name} · {o.destination}
+                        {o.name}
                       </button>
                     ))}
+                    {hidden > 0 && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelectedDay(dayIso);
+                        }}
+                        className="self-start px-1.5 py-0.5 text-xs font-semibold text-[#2B4C7E] rounded-md hover:bg-[#EEF3FA]"
+                      >
+                        +{hidden} more
+                      </button>
+                    )}
                   </div>
                 </div>
               );
@@ -283,6 +397,17 @@ export const TimelineView: React.FC<TimelineViewProps> = ({ orders, onEdit }) =>
             </div>
           )}
         </div>
+      )}
+
+      {selectedDay && (
+        <CalendarDayPanel
+          dayIso={selectedDay}
+          orders={selectedDayOrders}
+          showCancelled={showCancelled}
+          onClose={closeDayPanel}
+          onEdit={onEdit}
+          onShiftDay={shiftSelectedDay}
+        />
       )}
     </div>
   );
