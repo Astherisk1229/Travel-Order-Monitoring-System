@@ -174,7 +174,12 @@ export function parseTravelDateRange(
   const normalized = raw
     .trim()
     .replace(/[\u2013\u2014]/g, '-')
-    .replace(/\s+to\s+/i, ' - ');
+    .replace(/\s+to\s+/i, ' - ')
+    // Typing slips that leave the meaning clear: "1/12-16//26", "3/5--6/26",
+    // "10/ 20-24/26", "6/15 /26".
+    .replace(/\/{2,}/g, '/')
+    .replace(/-{2,}/g, '-')
+    .replace(/\s*\/\s*/g, '/');
 
   if (!normalized) return null;
 
@@ -268,6 +273,14 @@ export function parseTravelDateRange(
   return null;
 }
 
+function classificationFromWord(raw: string): Classification | undefined {
+  const w = raw.trim().toLowerCase();
+  if (w === 'regular') return Classification.Regular;
+  if (w === 'split') return Classification.Split;
+  if (w === 'vista') return Classification.Vista;
+  return undefined;
+}
+
 function isCheckboxChecked(val: string | undefined): boolean {
   if (!val) return false;
   const v = val.trim().toUpperCase();
@@ -307,10 +320,33 @@ function findColumnIndex(headers: string[], candidates: string[]): number {
   return -1;
 }
 
+const TO_HEADERS = ['TO #', 'TO#', 'TO NUMBER', 'TO NO', 'TO NO.', 'TO'];
+const NAME_HEADERS = ['NAME', 'TRAVELLER', 'TRAVELER', 'EMPLOYEE'];
+/** How many lines from the top to search for the header row. */
+const HEADER_SEARCH_LINES = 20;
+
+function isHeaderLike(cells: string[]): boolean {
+  return findColumnIndex(cells, TO_HEADERS) !== -1 && findColumnIndex(cells, NAME_HEADERS) !== -1;
+}
+
+function findHeaderRow(matrix: string[][]): number {
+  const limit = Math.min(matrix.length, HEADER_SEARCH_LINES);
+  for (let r = 0; r < limit; r++) {
+    if (isHeaderLike(matrix[r])) return r;
+  }
+  return 0;
+}
+
 export function parseGoogleSheetCsv(
   csvText: string,
   existingOrders: TravelOrder[]
-): { rows: CsvParsedRow[]; missingRequiredColumns: string[]; fileErrors: string[] } {
+): {
+  rows: CsvParsedRow[];
+  missingRequiredColumns: string[];
+  fileErrors: string[];
+  /** Pre-numbered template rows (TO # only, no name/date/destination), left out quietly. */
+  blankRowsSkipped: number;
+} {
   const detailed = parseCsvMatrixDetailed(csvText);
   const matrix = detailed.rows;
   const fileErrors: string[] = [];
@@ -325,13 +361,16 @@ export function parseGoogleSheetCsv(
     );
   }
   if (matrix.length === 0) {
-    return { rows: [], missingRequiredColumns: ['Empty CSV file'], fileErrors };
+    return { rows: [], missingRequiredColumns: ['Empty CSV file'], fileErrors, blankRowsSkipped: 0 };
   }
 
-  const headers = matrix[0];
+  // Sheets often have a title row (office name, "TRAVEL ORDERS 2026") above the
+  // real header, so look for the first line that names both TO # and NAME.
+  const headerRow = findHeaderRow(matrix);
+  const headers = matrix[headerRow];
   const idxDate = findColumnIndex(headers, ['DATE', 'ENTRY DATE']);
-  const idxTo = findColumnIndex(headers, ['TO #', 'TO#', 'TO NUMBER', 'TO NO', 'TO NO.', 'TO']);
-  const idxName = findColumnIndex(headers, ['NAME', 'TRAVELLER', 'TRAVELER', 'EMPLOYEE']);
+  const idxTo = findColumnIndex(headers, TO_HEADERS);
+  const idxName = findColumnIndex(headers, NAME_HEADERS);
   const idxTravelDate = findColumnIndex(headers, [
     'DATE OF TRAVEL',
     'TRAVEL DATE',
@@ -360,9 +399,12 @@ export function parseGoogleSheetCsv(
   const seenInCsv = new Set<string>();
 
   const rows: CsvParsedRow[] = [];
+  let blankRowsSkipped = 0;
 
-  for (let r = 1; r < matrix.length; r++) {
+  for (let r = headerRow + 1; r < matrix.length; r++) {
     const rowCells = matrix[r];
+    // A repeated header line (e.g. one per month block) is not an order.
+    if (r !== headerRow && isHeaderLike(rowCells)) continue;
     const raw: Record<string, string> = {};
     headers.forEach((h, i) => {
       raw[h || `Col ${i + 1}`] = rowCells[i] ?? '';
@@ -381,6 +423,15 @@ export function parseGoogleSheetCsv(
     ]);
     const rawStatus = idxStatus !== -1 ? (rowCells[idxStatus] ?? '').trim() : '';
     const rawRemarks = unguardCell(idxRemarks !== -1 ? (rowCells[idxRemarks] ?? '').trim() : '');
+
+    // Sheets are often pre-filled with TO numbers (and unticked checkboxes)
+    // far ahead of use. A row with no name, travel date or destination is
+    // an unused slot, not an order: count it and move on.
+    const rawStart = idxTravelStart !== -1 ? (rowCells[idxTravelStart] ?? '').trim() : '';
+    if (!rawName && !rawTravelDate && !rawStart && !rawDest) {
+      blankRowsSkipped++;
+      continue;
+    }
 
     // 1. Travel dates
     let travelStartDate = '';
@@ -404,12 +455,12 @@ export function parseGoogleSheetCsv(
       }
     }
 
-    // 2. DATE column + SPLIT rule
-    const hasSplitInDateCol = rawDate.toUpperCase().includes('SPLIT');
+    // 2. DATE column. Offices often write the order type (REGULAR, SPLIT,
+    //    VISTA) there instead of a date; that word is the classification.
+    const dateColClass = classificationFromWord(rawDate);
     let entryDate = '';
-    if (hasSplitInDateCol) {
+    if (dateColClass) {
       entryDate = travelStartDate || getTodayISO();
-      warnings.push('DATE column says "SPLIT" → Classification set to Split');
     } else if (!rawDate) {
       entryDate = travelStartDate || getTodayISO();
       warnings.push('Entry Date was blank; defaulted to travel start or today');
@@ -431,18 +482,6 @@ export function parseGoogleSheetCsv(
       errors.push(`Invalid TO # format "${rawTo}" (expected YY-NNNN)`);
     }
 
-    const toKey = toNumber.toUpperCase();
-    const isDuplicateToNumber =
-      Boolean(toNumber) && (existingToNumbers.has(toKey) || seenInCsv.has(toKey));
-    if (isDuplicateToNumber) {
-      warnings.push(
-        existingToNumbers.has(toKey)
-          ? `TO # ${toNumber} already exists in the database`
-          : `TO # ${toNumber} appears more than once in this file`
-      );
-    }
-    if (toNumber) seenInCsv.add(toKey);
-
     // 4. Name & Destination
     if (!rawName) errors.push('Missing NAME');
     if (!rawDest) errors.push('Missing DESTINATION');
@@ -452,8 +491,23 @@ export function parseGoogleSheetCsv(
 
     // 5. Classification
     let classification: Classification | undefined;
-    if (hasSplitInDateCol) {
-      classification = Classification.Split;
+    const checked: Classification[] = [];
+    if (idxRegular !== -1 && isCheckboxChecked(rowCells[idxRegular])) {
+      checked.push(Classification.Regular);
+    }
+    if (idxSplit !== -1 && isCheckboxChecked(rowCells[idxSplit])) {
+      checked.push(Classification.Split);
+    }
+    if (idxVista !== -1 && isCheckboxChecked(rowCells[idxVista])) {
+      checked.push(Classification.Vista);
+    }
+    if (dateColClass) {
+      classification = dateColClass;
+      if (checked.length > 0 && !(checked.length === 1 && checked[0] === dateColClass)) {
+        errors.push(
+          `DATE column says ${dateColClass} but the ticked box says ${checked.join(', ')}`
+        );
+      }
     } else if (idxClassification !== -1 && (rowCells[idxClassification] ?? '').trim()) {
       const cRaw = (rowCells[idxClassification] ?? '').trim().toLowerCase();
       if (cRaw === 'regular') classification = Classification.Regular;
@@ -461,17 +515,6 @@ export function parseGoogleSheetCsv(
       else if (cRaw === 'vista') classification = Classification.Vista;
       else errors.push(`Unknown classification: "${rowCells[idxClassification]}"`);
     } else {
-      const checked: Classification[] = [];
-      if (idxRegular !== -1 && isCheckboxChecked(rowCells[idxRegular])) {
-        checked.push(Classification.Regular);
-      }
-      if (idxSplit !== -1 && isCheckboxChecked(rowCells[idxSplit])) {
-        checked.push(Classification.Split);
-      }
-      if (idxVista !== -1 && isCheckboxChecked(rowCells[idxVista])) {
-        checked.push(Classification.Vista);
-      }
-
       if (checked.length === 1) {
         classification = checked[0];
       } else if (checked.length > 1) {
@@ -483,9 +526,31 @@ export function parseGoogleSheetCsv(
 
     // 6. Status
     const statusParsed = parseStatusValue(rawStatus);
-    if (statusParsed.unrecognized) {
+    // Sheets rarely track status. A blank status on a trip that has already
+    // ended means it happened, so it comes in as Travelled; trips that end
+    // today or later stay Pending.
+    if (!rawStatus.trim() && travelEndDate && travelEndDate < getTodayISO()) {
+      statusParsed.status = OrderStatus.Travelled;
+    }
+    if (rawStatus.trim().toLowerCase() === 'duplicate') {
+      errors.push('Marked "Duplicate" in the sheet');
+    } else if (statusParsed.unrecognized) {
       errors.push(`Unrecognized STATUS: "${rawStatus}"`);
     }
+
+    // 7. TO # must be unique. The first importable row with a number keeps
+    //    it; a row that is skipped anyway does not block a later good row.
+    const toKey = toNumber.toUpperCase();
+    const isDuplicateToNumber =
+      Boolean(toNumber) && (existingToNumbers.has(toKey) || seenInCsv.has(toKey));
+    if (isDuplicateToNumber) {
+      warnings.push(
+        existingToNumbers.has(toKey)
+          ? `TO # ${toNumber} already exists in the database`
+          : `TO # ${toNumber} appears more than once in this file`
+      );
+    }
+    if (toNumber && errors.length === 0) seenInCsv.add(toKey);
 
     rows.push({
       rowNumber: detailed.lineNumbers[r] ?? r + 1,
@@ -507,7 +572,7 @@ export function parseGoogleSheetCsv(
     });
   }
 
-  return { rows, missingRequiredColumns, fileErrors };
+  return { rows, missingRequiredColumns, fileErrors, blankRowsSkipped };
 }
 
 /** Cells starting with these are treated as formulas by Excel/Sheets. */

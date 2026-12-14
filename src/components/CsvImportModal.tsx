@@ -169,7 +169,7 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
                 Columns: DATE, TO #, NAME, DATE OF TRAVEL, DESTINATION, REGULAR, SPLIT, VISTA, STATUS
               </p>
               <p>
-                Parses date ranges like <span className="font-mono text-slate-800">9/15-19/26</span>, treats <span className="font-mono text-slate-800">SPLIT</span> in DATE as Split, and flags rows that cannot be parsed.
+                Finds the header row even below a title, parses date ranges like <span className="font-mono text-slate-800">9/15-19/26</span>, reads <span className="font-mono text-slate-800">REGULAR</span>, <span className="font-mono text-slate-800">SPLIT</span> or <span className="font-mono text-slate-800">VISTA</span> in DATE as the classification, and flags rows that cannot be parsed.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2.5 shrink-0">
@@ -252,10 +252,15 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
                     <AlertTriangle className="w-4 h-4 text-rose-600" />
                     Flagged / skipped: {flaggedRows.length}
                   </span>
+                  {parseResult.blankRowsSkipped > 0 && (
+                    <span className="text-slate-500 tabular-nums">
+                      Unused TO # rows left out: {parseResult.blankRowsSkipped}
+                    </span>
+                  )}
                 </div>
 
                 <span className="text-xs text-slate-500">
-                  Rows whose TO # already exists are always skipped.
+                  Each TO # is imported once: the first good row keeps it, later rows are skipped.
                 </span>
               </div>
 
