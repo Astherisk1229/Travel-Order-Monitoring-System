@@ -121,6 +121,15 @@ export default function App() {
   ordersRef.current = orders;
   const [loading, setLoading] = useState(true);
   const [dbError, setDbError] = useState<string | null>(null);
+  // True while the order list comes from the database itself (not only from
+  // this device's saved copy). False on a PC that cannot reach the database.
+  const [dbLive, setDbLive] = useState(false);
+  const dbLiveRef = useRef(false);
+  dbLiveRef.current = dbLive;
+  const [serverSeen, setServerSeen] = useState(false);
+  // Shown when nothing could be loaded after a while.
+  const [unreachable, setUnreachable] = useState(false);
+  const [workWithoutDb, setWorkWithoutDb] = useState(false);
   const [legacyLocalCount, setLegacyLocalCount] = useState<number>(0);
 
   const [activeView, setActiveView] = useState<NavView>('new');
@@ -192,9 +201,17 @@ export default function App() {
     let synced = false;
     const unsubscribe = subscribeTravelOrders(
       user,
-      (items) => {
+      (items, fromServer) => {
         setOrders(items.filter((o) => !o.deletedAt));
         setDeletedOrders(items.filter((o) => o.deletedAt));
+        setDbLive(fromServer);
+        if (fromServer) {
+          setServerSeen(true);
+          setUnreachable(false);
+        }
+        // An empty list that did not come from the database is not "no
+        // orders": keep the loading screen until the database answers.
+        if (!fromServer && items.length === 0) return;
         setLoading(false);
         if (!synced) {
           synced = true;
@@ -209,6 +226,13 @@ export default function App() {
 
     return unsubscribe;
   }, [user]);
+
+  // Nothing loaded after 10 s: say so instead of showing an empty app.
+  useEffect(() => {
+    if (!loading || serverSeen) return;
+    const timer = window.setTimeout(() => setUnreachable(true), 10000);
+    return () => window.clearTimeout(timer);
+  }, [loading, serverSeen]);
 
   // Send waiting changes whenever the connection is back (and keep retrying).
   const pendingCount = queued.filter((c) => c.state === 'pending').length;
@@ -270,7 +294,7 @@ export default function App() {
     send: () => Promise<void>
   ): Promise<'saved' | 'queued'> => {
     const queueIt = () => (next ? queueUpdate(current, next) : queueDelete(current));
-    if (!navigator.onLine || findQueued(current.id)) {
+    if (!navigator.onLine || !dbLiveRef.current || findQueued(current.id)) {
       queueIt();
       return 'queued';
     }
@@ -336,7 +360,9 @@ export default function App() {
   ) => {
     try {
       let created: TravelOrder | null = null;
-      if (navigator.onLine) {
+      // Database not reachable (even if the PC says it is online): save on
+      // this device at once instead of waiting for a timeout.
+      if (navigator.onLine && dbLiveRef.current) {
         try {
           created = await createTravelOrderDoc(user, input, { autoNumber });
         } catch (err) {
@@ -349,9 +375,12 @@ export default function App() {
         const id = createDocId();
         queueCreate(id, input, autoNumber);
         setIsNewFormDirty(false);
-        const msg = `${input.name} saved on this device. TO # ${input.toNumber} is provisional: it is confirmed when you are back online${
-          autoNumber ? ', and changes to the next free number if someone else used it' : ''
-        }.`;
+        const msg =
+          autoNumber && !serverSeen && ordersRef.current.length === 0
+            ? `${input.name} saved on this device. Its TO # is given when the database can be reached.`
+            : `${input.name} saved on this device. TO # ${input.toNumber} is provisional: it is confirmed when you are back online${
+                autoNumber ? ', and changes to the next free number if someone else used it' : ''
+              }.`;
         if (addAnother) {
           notify({ mode: 'banner', tone: 'info', title: 'Saved offline', message: `${msg} Ready for next order.` });
         } else {
@@ -957,12 +986,55 @@ export default function App() {
             </div>
           )}
 
-          {loading ? (
+          {!loading && !serverSeen && (
+            <div
+              role="status"
+              className="max-w-4xl mx-auto p-4 rounded-2xl bg-amber-50 border border-amber-200 text-sm text-amber-900 font-medium"
+            >
+              Can't reach the database yet. You are seeing only what this device has saved, so lists
+              and counts may be incomplete. New orders are kept on this device and get their TO #
+              confirmed when the connection works.
+            </div>
+          )}
+
+          {loading && unreachable && !workWithoutDb ? (
+            <div
+              role="alert"
+              className="max-w-xl mx-auto mt-6 bg-white border border-amber-200 rounded-2xl p-8 text-center"
+            >
+              <h2 className="text-xl font-bold text-slate-800">Can't reach the database</h2>
+              <p className="text-[15px] text-slate-700 mt-2 leading-relaxed">
+                Your travel orders are not lost. This device has no saved copy yet and the database
+                is not answering ({online ? 'the internet works, so the database may be blocked or down' : 'no internet connection'}).
+              </p>
+              <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => window.location.reload()}
+                  className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 text-[14px] font-semibold text-white bg-[#2B4C7E] rounded-xl hover:bg-[#223D66]"
+                >
+                  Try Again
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWorkWithoutDb(true);
+                    setLoading(false);
+                    setActiveView('new');
+                  }}
+                  className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2.5 text-[14px] font-semibold text-slate-700 bg-white border border-slate-300 rounded-xl hover:bg-slate-50"
+                >
+                  Enter New Orders on This Device
+                </button>
+              </div>
+            </div>
+          ) : loading ? (
             <PageSkeleton view={activeView} />
           ) : (
             <>
               {activeView === 'new' && (
                 <NewOrderForm
+                  numberingReady={serverSeen || orders.length > 0}
                   existingOrders={orders}
                   onSave={handleCreateOrder}
                   onDirtyChange={setIsNewFormDirty}

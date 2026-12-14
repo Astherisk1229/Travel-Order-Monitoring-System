@@ -9,7 +9,8 @@ import {
   TravelOrder,
   TravelOrderInput,
 } from '../types/travelOrder';
-import { isValidToNumber } from '../utils/toNumber';
+import { farAheadWarning, generateNextToNumber, isValidToNumber } from '../utils/toNumber';
+import { useToCounter } from './useToCounter';
 import {
   buildTravellerSummaries,
   searchTravellerOptions,
@@ -59,6 +60,10 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
   const [barangaysLoaded, setBarangaysLoaded] = useState(false);
   // "Discard changes?" question shown inside the dialog.
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+  // A typed TO # far above the last one needs a second Save to confirm.
+  const [farAheadConfirmed, setFarAheadConfirmed] = useState('');
+  const typedYy = /^\d{2}-/.test(toNumber.trim()) ? toNumber.trim().slice(0, 2) : '';
+  const counterLast = useToCounter(typedYy);
   const panelRef = useRef<HTMLDivElement>(null);
   useDialogFocus(panelRef, Boolean(order), '#edit-name');
 
@@ -81,6 +86,7 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
     setRemarks(order.remarks);
     setError('');
     setConfirmDiscard(false);
+    setFarAheadConfirmed('');
   }, [order]);
 
   const isDirty = Boolean(
@@ -173,6 +179,18 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
     if (duplicate) {
       setError(`TO # ${trimmedTo} already exists on another order.`);
       return;
+    }
+    if (toNumberChanged && farAheadConfirmed !== trimmedTo) {
+      const others = existingOrders.filter((o) => o.id !== order.id);
+      const reference =
+        counterLast ??
+        Number.parseInt(generateNextToNumber(others, `20${typedYy}-01-01`).slice(3), 10) - 1;
+      const warning = farAheadWarning(trimmedTo, reference);
+      if (warning) {
+        setFarAheadConfirmed(trimmedTo);
+        setError(warning);
+        return;
+      }
     }
     if (!name.trim()) {
       setError('Traveller name is required.');

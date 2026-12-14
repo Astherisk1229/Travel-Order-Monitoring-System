@@ -39,3 +39,48 @@ export function normalizeToNumber(raw: string): string {
   const seq = match[2].padStart(4, '0');
   return `${yy}-${seq}`;
 }
+
+/** A typed TO # more than this far above the last number gets a warning. */
+export const FAR_AHEAD_GAP = 50;
+
+function seqOf(toNumber: string, yy?: string): number | null {
+  const match = toNumber.trim().match(/^(\d{2})-(\d+)$/);
+  if (!match || (yy && match[1] !== yy)) return null;
+  const seq = Number.parseInt(match[2], 10);
+  return Number.isNaN(seq) ? null : seq;
+}
+
+/**
+ * Warning text when a typed TO # is far above the last auto-issued number
+ * (likely a typo), else null.
+ */
+export function farAheadWarning(typed: string, lastSeq: number | null): string | null {
+  const t = typed.trim();
+  const seq = seqOf(t);
+  if (seq === null || lastSeq === null) return null;
+  const gap = seq - lastSeq;
+  if (gap <= FAR_AHEAD_GAP) return null;
+  const last = `${t.slice(0, 2)}-${String(lastSeq).padStart(4, '0')}`;
+  return `${t} is ${gap.toLocaleString()} above the last number ${last}. Check it against the paper TO. If it is right, save again to use it.`;
+}
+
+/**
+ * Next auto number from the shared counter (skipping numbers already used,
+ * e.g. typed by hand), or from the loaded orders when there is no counter.
+ */
+export function nextAutoToNumber(
+  orders: TravelOrder[],
+  entryDate: string | undefined,
+  counterLast: number | null
+): string {
+  if (counterLast === null) return generateNextToNumber(orders, entryDate);
+  const yy = getTwoDigitYear(entryDate);
+  const used = new Set<number>();
+  for (const o of orders) {
+    const seq = seqOf(o.toNumber, yy);
+    if (seq !== null) used.add(seq);
+  }
+  let next = counterLast + 1;
+  while (used.has(next)) next += 1;
+  return `${yy}-${String(next).padStart(4, '0')}`;
+}

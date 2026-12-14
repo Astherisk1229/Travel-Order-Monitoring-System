@@ -148,6 +148,18 @@ function counterRef(yy: string) {
   return doc(db, COUNTERS_PATH, yy);
 }
 
+/**
+ * Live value of the shared auto-number counter for a two-digit year: the
+ * last auto-issued sequence, or null when there is none yet.
+ */
+export function subscribeToCounter(yy: string, onValue: (last: number | null) => void): () => void {
+  return onSnapshot(
+    counterRef(yy),
+    (snap) => onValue(snap.exists() ? Number(snap.data().last) || 0 : null),
+    () => onValue(null)
+  );
+}
+
 function splitToNumber(toNumber: string): { yy: string; seq: number } | null {
   const match = toNumber.match(/^(\d{2})-(\d+)$/);
   if (!match) return null;
@@ -228,7 +240,7 @@ function snapshotToOrder(id: string, d: DocumentData): TravelOrder {
 
 export function subscribeTravelOrders(
   user: Actor,
-  onData: (orders: TravelOrder[]) => void,
+  onData: (orders: TravelOrder[], fromServer: boolean) => void,
   onError: (err: Error) => void
 ): () => void {
   const colRef = collection(db, COLLECTION_PATH);
@@ -237,13 +249,21 @@ export function subscribeTravelOrders(
   void user;
   const q = query(colRef);
 
+  // fromServer tells "the database really has these orders" apart from
+  // "this is only what this device had saved" (e.g. a new PC that cannot
+  // reach the database yet, which would otherwise look empty).
+  let lastFromServer: boolean | null = null;
   return onSnapshot(
     q,
+    { includeMetadataChanges: true },
     (snapshot) => {
+      const fromServer = !snapshot.metadata.fromCache;
+      if (snapshot.docChanges().length === 0 && fromServer === lastFromServer) return;
+      lastFromServer = fromServer;
       const items: TravelOrder[] = snapshot.docs.map((snap) => snapshotToOrder(snap.id, snap.data()));
 
       items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-      onData(items);
+      onData(items, fromServer);
     },
     (error) => {
       try {
@@ -296,8 +316,10 @@ export async function createTravelOrderDoc(
       let issued: string;
       let issuedSeq: number;
       if (options.autoNumber) {
-        // Start after whichever is higher: the shared counter or the preview.
-        let seq = Math.max(last, parts.seq - 1) + 1;
+        // Start after the shared counter, which only auto numbers move, so a
+        // typed number far ahead (a typo) never drags the sequence along.
+        // With no counter yet, start from the preview.
+        let seq = counterSnap.exists() ? last + 1 : parts.seq;
         let step = 1;
         let found: number | null = null;
         for (let probe = 0; probe < MAX_TOTAL_PROBES; probe++) {
@@ -327,7 +349,7 @@ export async function createTravelOrderDoc(
         if (snap.exists()) throw new DuplicateToNumberError([issued]);
       }
 
-      if (issuedSeq > last) tx.set(cRef, { last: issuedSeq });
+      if (options.autoNumber && issuedSeq > last) tx.set(cRef, { last: issuedSeq });
       tx.set(lockRef(issued), { orderId: id, ownerId: user.uid });
       tx.set(orderRef, {
         ownerId: user.uid,
@@ -468,25 +490,18 @@ export async function updateTravelOrderFullDoc(
       }
 
       // TO # changed: reserve the new number and release the old one atomically.
-      const parts = splitToNumber(clean.toNumber);
       const newLock = await tx.get(lockRef(clean.toNumber));
       if (newLock.exists() && newLock.data().orderId !== id) {
         throw new DuplicateToNumberError([clean.toNumber]);
       }
       const oldLock = previousToNumber ? await tx.get(lockRef(previousToNumber)) : null;
-      const cRef = parts ? counterRef(parts.yy) : null;
-      const counterSnap = cRef ? await tx.get(cRef) : null;
-
       if (!newLock.exists()) {
         tx.set(lockRef(clean.toNumber), { orderId: id, ownerId: user.uid });
       }
       if (oldLock?.exists() && oldLock.data().orderId === id) {
         tx.delete(oldLock.ref);
       }
-      if (cRef && parts) {
-        const last = counterSnap?.exists() ? Number(counterSnap.data().last) || 0 : 0;
-        if (parts.seq > last) tx.set(cRef, { last: parts.seq });
-      }
+      // A typed TO # never moves the shared auto-number counter.
       tx.update(docRef, { ...clean, updatedAt: serverTimestamp() });
     }));
   } catch (error) {
@@ -744,8 +759,10 @@ export async function syncToNumberReservations(user: Actor, orders: TravelOrder[
       }
     }
 
+    // Only orders that had no reservation yet (records from before the
+    // counter existed) may move the counter; typed numbers already have one.
     const maxPerYear = new Map<string, number>();
-    for (const o of orders) {
+    for (const o of toCreate) {
       const parts = splitToNumber(o.toNumber.trim());
       if (parts && parts.seq > (maxPerYear.get(parts.yy) ?? 0)) maxPerYear.set(parts.yy, parts.seq);
     }
